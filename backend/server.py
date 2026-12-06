@@ -771,12 +771,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 trace_dir = session_paths(session_id)['trace_dir']
                 if trace_dir.exists():
-                    files = sorted(list(trace_dir.glob('turn-*.json')) + list(trace_dir.glob('injection-*.json')))
+                    def _num_key(p):
+                        suf = p.stem.split('-', 1)[-1] if '-' in p.stem else ''
+                        return int(suf) if suf.isdigit() else 0
+                    files = sorted(
+                        list(trace_dir.glob('turn-*.json')) + list(trace_dir.glob('injection-*.json')),
+                        key=_num_key,
+                    )
                     if files:
-                        stem = files[-1].stem
-                        suffix = stem.split('-', 1)[-1]
-                        if suffix.isdigit():
-                            turn_num = int(suffix)
+                        turn_num = _num_key(files[-1])
+                        if turn_num > 0:
                             turn_id = f'turn-{turn_num:04d}'
 
         trace = load_injection_trace(session_id, turn_id) if turn_id else {}

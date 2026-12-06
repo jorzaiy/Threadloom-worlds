@@ -159,7 +159,7 @@ def canonical_owner(name: str) -> str:
     clean = str(name or '').strip()
     if not clean:
         return ''
-    if clean in _PROTAGONIST_ALIASES or clean.lower() == 'protagonist':
+    if is_protagonist_alias(clean):
         return '主角'
     return clean
 

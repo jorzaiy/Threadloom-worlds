@@ -787,16 +787,25 @@ def trace_runtime_settings() -> dict:
     }
 
 
+def _trace_num_key(path: Path) -> tuple[int, str]:
+    stem = path.stem
+    suffix = stem.split('-', 1)[-1] if '-' in stem else stem
+    return (int(suffix) if suffix.isdigit() else 0, path.name)
+
+
 def _prune_trace_files(trace_dir: Path, keep_last_turns: int) -> None:
-    files = sorted(
-        [path for path in trace_dir.glob('*.json') if path.is_file()],
-        key=lambda path: path.name,
-    )
-    for path in files[:-keep_last_turns]:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
+    if keep_last_turns <= 0:
+        return
+    for pattern in ('turn-*.json', 'injection-*.json'):
+        files = sorted(
+            [path for path in trace_dir.glob(pattern) if path.is_file()],
+            key=_trace_num_key,
+        )
+        for path in files[:-keep_last_turns]:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
 
 
 def _injection_trace_file_path(session_id: str, turn_id: str) -> Path:
@@ -824,6 +833,7 @@ def save_turn_trace(session_id: str, turn_id: str, trace: dict) -> Path:
                 'injection_trace': trace['injection_trace'],
                 'skipped_counts': trace.get('skipped_counts', {}),
             })
+            _prune_trace_files(inj_path.parent, settings['keep_last_turns'])
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_json(path, trace)

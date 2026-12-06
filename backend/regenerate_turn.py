@@ -218,8 +218,17 @@ def _rollback_derived_artifacts(session_id: str, target_turn_id: str, turn_trace
     #    这里只做数据回滚；仍在运行的任务提交时会因该轮不存在 / hash 不符而丢弃结果。
     target_turn = _turn_number(target_turn_id)
 
-    # 2. delete_turn_summaries_from(session, turn)
+    # 2. delete_turn_summaries_from(session, turn) & 清理对应 injection-NNNN.json
     delete_turn_summaries_from(session_id, target_turn)
+    trace_dir = session_paths(session_id).get('trace_dir')
+    if trace_dir and Path(trace_dir).exists():
+        for inj_file in Path(trace_dir).glob('injection-*.json'):
+            suffix = inj_file.stem.split('-', 1)[-1] if '-' in inj_file.stem else ''
+            if suffix.isdigit() and int(suffix) >= target_turn:
+                try:
+                    inj_file.unlink()
+                except FileNotFoundError:
+                    pass
 
     # 3. state.json 恢复为第 turn-1 轮的 state_after
     restored_state: dict[str, Any] | None = None

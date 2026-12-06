@@ -149,3 +149,30 @@ def test_pin_and_flag_apis_and_auth_check(tmp_path, monkeypatch):
     unauth.path = f'/api/memory/injection?session_id={sid}'
     unauth.do_GET()
     assert unauth.status == 401
+
+
+def test_injection_prune_rollback_numeric_sort_and_canonical_owner(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    assert mr.canonical_owner('陆小环') == '主角'
+
+    sid = 'm4_prune_rollback'
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': False, 'keep_last_turns': 3})
+    for t in (1, 2, 9, 10):
+        save_turn_trace(sid, f'turn-{t:04d}', {'turn_id': f'turn-{t:04d}', 'injection_trace': [{'id': f'r{t}', 'injected': True}]})
+
+    tdir = session_paths(sid)['trace_dir']
+    # keep_last_turns=3 时，按数字排序应保留 2, 9, 10，淘汰 1
+    remaining = sorted(p.name for p in tdir.glob('injection-*.json'))
+    assert remaining == ['injection-0002.json', 'injection-0009.json', 'injection-0010.json']
+
+    # 不传 turn 时，按数字后缀取最新（turn-0010，而非字典序的 injection-0009）
+    h = _TestHandler(sid)
+    h._get_memory_injection(None, {'session_id': [sid]})
+    assert h.status == 200
+    assert h.data['turn_id'] == 'turn-0010'
+
+    # 回滚第 9 轮时应删除 injection-0009.json 与 injection-0010.json
+    from regenerate_turn import _rollback_derived_artifacts
+    _rollback_derived_artifacts(sid, 'turn-0009', {'pre_turn': {'state': {}}})
+    assert sorted(p.name for p in tdir.glob('injection-*.json')) == ['injection-0002.json']
