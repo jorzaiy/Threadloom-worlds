@@ -1,0 +1,973 @@
+#!/usr/bin/env python3
+"""主观记忆记录（records.json）与客观世界事实（world_facts.json）管理模块。
+
+实现任务书 M1–M4 的核心存储、校验、说谎建模、一致性裁决、source_refs 回滚、
+三车道 RRF 召回打分及注入解释追踪。
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+try:
+    from .atomic_io import atomic_write_json
+    from .model_config import load_runtime_config
+    from .name_sanitizer import protagonist_names
+    from .paths import character_source_root, resolve_session_dir
+except ImportError:
+    from atomic_io import atomic_write_json
+    from model_config import load_runtime_config
+    from name_sanitizer import protagonist_names
+    from paths import character_source_root, resolve_session_dir
+
+logger = logging.getLogger(__name__)
+
+_RECORDS_LOCK = threading.RLock()
+
+KNOWLEDGE_SOURCES: tuple[str, ...] = (
+    'witnessed',
+    'told',
+    'read',
+    'inferred',
+    'rumor',
+    'false_belief',
+)
+
+DEFAULT_CERTAINTY: dict[str, float] = {
+    'witnessed': 0.95,
+    'read': 0.80,
+    'told': 0.70,
+    'inferred': 0.45,
+    'rumor': 0.30,
+    'false_belief': 0.70,
+}
+
+AUTHORITY_RANK: dict[str, int] = {
+    'card': 4,
+    'lorebook': 3,
+    'player_correction': 2,
+    'inferred': 1,
+}
+
+_PROTAGONIST_ALIASES = {'主角', '你', '玩家', 'protagonist'}
+
+_NEGATION_TOKENS: tuple[str, ...] = (
+    '不是', '并非', '没有', '没', '从未', '不可能', '不会', '不能',
+    '假的', '伪造', '不存在', '无毒', '未死', '无关', '非',
+)
+
+_ANTONYM_PAIRS: tuple[tuple[str, str], ...] = (
+    ('已死', '活着'),
+    ('死了', '活着'),
+    ('身亡', '活着'),
+    ('有毒', '无毒'),
+    ('有毒', '没有毒'),
+    ('真的', '假的'),
+    ('真', '假'),
+    ('是', '不是'),
+    ('有', '没有'),
+    ('在', '不在'),
+    ('能', '不能'),
+    ('会', '不会'),
+    ('认识', '不认识'),
+    ('知情', '不知情'),
+)
+
+
+def is_records_enabled() -> bool:
+    """读取 config 中的 memory.records_enabled 开关，默认 False。"""
+    try:
+        cfg = load_runtime_config() or {}
+        mem = cfg.get('memory', {}) or {}
+        return bool(mem.get('records_enabled', False))
+    except Exception:
+        return False
+
+
+def _memory_dir(session_id: str) -> Path:
+    d = resolve_session_dir(session_id, create=True) / 'memory'
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def records_path(session_id: str) -> Path:
+    return _memory_dir(session_id) / 'records.json'
+
+
+def world_facts_path(session_id: str) -> Path:
+    return _memory_dir(session_id) / 'world_facts.json'
+
+
+def _short_hash(seed: str) -> str:
+    return hashlib.sha1(seed.encode('utf-8')).hexdigest()[:10]
+
+
+def make_record_id(owner: str, content: str, source: str, turn: int, salt: str = '') -> str:
+    return 'rec_' + _short_hash(f'{owner}|{source}|{turn}|{content}|{salt}')
+
+
+def make_fact_id(authority: str, content: str, salt: str = '') -> str:
+    return 'fact_' + _short_hash(f'{authority}|{content}|{salt}')
+
+
+def is_protagonist_alias(name: str) -> bool:
+    clean = str(name or '').strip()
+    if not clean:
+        return False
+    if clean in _PROTAGONIST_ALIASES or clean.lower() == 'protagonist':
+        return True
+    try:
+        return clean in protagonist_names()
+    except Exception:
+        return False
+
+
+def canonical_owner(name: str) -> str:
+    clean = str(name or '').strip()
+    if not clean:
+        return ''
+    if clean in _PROTAGONIST_ALIASES or clean.lower() == 'protagonist':
+        return '主角'
+    return clean
+
+
+def _normalize_about(about: Any) -> list[str]:
+    if not isinstance(about, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in about:
+        s = str(item or '').strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _normalize_truth(val: Any) -> bool | str:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low == 'true':
+            return True
+        if low == 'false':
+            return False
+    return 'unknown'
+
+
+def _normalize_certainty(val: Any, source: str) -> float:
+    if val is None:
+        return DEFAULT_CERTAINTY.get(source, 0.5)
+    try:
+        num = float(val)
+        return max(0.0, min(1.0, round(num, 4)))
+    except (TypeError, ValueError):
+        return DEFAULT_CERTAINTY.get(source, 0.5)
+
+
+def _normalize_record(raw: dict) -> dict:
+    source = str(raw.get('knowledge_source', 'inferred') or 'inferred').strip()
+    if source not in KNOWLEDGE_SOURCES:
+        source = 'inferred'
+    return {
+        'id': str(raw.get('id', '') or ''),
+        'owner': canonical_owner(str(raw.get('owner', '') or '')),
+        'about': _normalize_about(raw.get('about', [])),
+        'content': str(raw.get('content', '') or '').strip(),
+        'knowledge_source': source,
+        'certainty': _normalize_certainty(raw.get('certainty'), source),
+        'truth': _normalize_truth(raw.get('truth', 'unknown')),
+        'told_by': str(raw.get('told_by', '') or '').strip(),
+        'lie_ref': str(raw.get('lie_ref', '') or '').strip(),
+        'source_refs': list(raw.get('source_refs', []) or []),
+        'created_turn': int(raw.get('created_turn', 0) or 0),
+        'last_hit_turn': int(raw.get('last_hit_turn', 0) or 0),
+        'importance': _normalize_certainty(raw.get('importance', 0.5), 'inferred') if raw.get('importance') is not None else 0.5,
+        'pinned': bool(raw.get('pinned', False)),
+        'pin_when_present': bool(raw.get('pin_when_present', False)),
+        'flagged_wrong': bool(raw.get('flagged_wrong', False)),
+    }
+
+
+def _normalize_world_fact(raw: dict) -> dict:
+    auth = str(raw.get('authority', 'inferred') or 'inferred').strip()
+    if auth not in AUTHORITY_RANK:
+        auth = 'inferred'
+    return {
+        'id': str(raw.get('id', '') or ''),
+        'content': str(raw.get('content', '') or '').strip(),
+        'about': _normalize_about(raw.get('about', [])),
+        'authority': auth,
+        'source_refs': list(raw.get('source_refs', []) or []),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 存储读写 (atomic_io)
+# ---------------------------------------------------------------------------
+
+def load_records_store(session_id: str) -> dict:
+    path = records_path(session_id)
+    default = {'version': 1, 'items': [], 'migrated_secrets': False, 'notices': []}
+    if not path.exists():
+        return default
+    with _RECORDS_LOCK:
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                items = [_normalize_record(it) for it in (data.get('items') or []) if isinstance(it, dict) and it.get('content')]
+                notices = [n for n in (data.get('notices') or []) if isinstance(n, dict)]
+                return {
+                    'version': int(data.get('version', 1) or 1),
+                    'items': items,
+                    'migrated_secrets': bool(data.get('migrated_secrets', False)),
+                    'notices': notices,
+                }
+        except Exception:
+            logger.warning('Failed to load records.json from %s', path)
+    return default
+
+
+def save_records_store(session_id: str, store: dict) -> None:
+    path = records_path(session_id)
+    payload = {
+        'version': int(store.get('version', 1) or 1),
+        'items': [_normalize_record(it) for it in (store.get('items') or []) if isinstance(it, dict) and it.get('content')],
+        'migrated_secrets': bool(store.get('migrated_secrets', False)),
+        'notices': list(store.get('notices') or []),
+    }
+    with _RECORDS_LOCK:
+        atomic_write_json(path, payload)
+
+
+def load_records(session_id: str) -> list[dict]:
+    return load_records_store(session_id)['items']
+
+
+def load_world_facts_store(session_id: str) -> dict:
+    path = world_facts_path(session_id)
+    default = {'version': 1, 'items': []}
+    if not path.exists():
+        return default
+    with _RECORDS_LOCK:
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(data, dict):
+                items = [_normalize_world_fact(it) for it in (data.get('items') or []) if isinstance(it, dict) and it.get('content')]
+                return {'version': int(data.get('version', 1) or 1), 'items': items}
+        except Exception:
+            logger.warning('Failed to load world_facts.json from %s', path)
+    return default
+
+
+def save_world_facts_store(session_id: str, store: dict) -> None:
+    path = world_facts_path(session_id)
+    payload = {
+        'version': int(store.get('version', 1) or 1),
+        'items': [_normalize_world_fact(it) for it in (store.get('items') or []) if isinstance(it, dict) and it.get('content')],
+    }
+    with _RECORDS_LOCK:
+        atomic_write_json(path, payload)
+
+
+def load_world_facts(session_id: str) -> list[dict]:
+    return load_world_facts_store(session_id)['items']
+
+
+def append_notice(session_id: str, notice: dict) -> None:
+    with _RECORDS_LOCK:
+        store = load_records_store(session_id)
+        notices = list(store.get('notices', []))
+        notices.append({**notice, 'timestamp': int(time.time() * 1000)})
+        store['notices'] = notices[-50:]
+        save_records_store(session_id, store)
+
+
+# ---------------------------------------------------------------------------
+# 一致性裁决与冲突检测（纯规则，不额外调用模型）
+# ---------------------------------------------------------------------------
+
+def _strip_negations(text: str) -> str:
+    cleaned = str(text or '')
+    for tok in _NEGATION_TOKENS:
+        cleaned = cleaned.replace(tok, '')
+    return re.sub(r'[\s，。！？、；：“”"\'（）()]+', '', cleaned)
+
+
+def _extract_cjk_bigrams(text: str) -> set[str]:
+    clean = re.sub(r'[\s，。！？、；：“”"\'（）()]+', '', text)
+    if len(clean) < 2:
+        return {clean} if clean else set()
+    return {clean[i:i + 2] for i in range(len(clean) - 1)}
+
+
+def _has_negation_marker(text: str) -> bool:
+    return any(tok in text for tok in _NEGATION_TOKENS)
+
+
+def is_conflicting_content(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> bool:
+    """基于同一 about 下的关键词否定/反义对做简单冲突判定。"""
+    a = str(text_a or '').strip()
+    b = str(text_b or '').strip()
+    if not a or not b or a == b:
+        return False
+
+    set_a = {x.strip() for x in (about_a or []) if str(x or '').strip()}
+    set_b = {x.strip() for x in (about_b or []) if str(x or '').strip()}
+    if set_a and set_b:
+        if not (set_a & set_b):
+            return False
+    else:
+        # 至少有一个未标 about 时，要求两句有明显实体/词组重叠
+        overlap = _extract_cjk_bigrams(_strip_negations(a)) & _extract_cjk_bigrams(_strip_negations(b))
+        if len(overlap) < 2:
+            return False
+
+    # 1. 反义词对检测
+    for pos, neg in _ANTONYM_PAIRS:
+        if (pos in a and neg in b and pos not in b) or (pos in b and neg in a and pos not in a):
+            # 确认去除反义词后核心主题高度重叠
+            stem_a = _extract_cjk_bigrams(_strip_negations(a.replace(pos, '').replace(neg, '')))
+            stem_b = _extract_cjk_bigrams(_strip_negations(b.replace(pos, '').replace(neg, '')))
+            if stem_a and stem_b and (len(stem_a & stem_b) >= 1 or (set_a & set_b)):
+                return True
+
+    # 2. 否定极性相反 + 去除否定词后核心词重叠
+    neg_a = _has_negation_marker(a)
+    neg_b = _has_negation_marker(b)
+    if neg_a != neg_b:
+        stem_a = _extract_cjk_bigrams(_strip_negations(a))
+        stem_b = _extract_cjk_bigrams(_strip_negations(b))
+        if stem_a and stem_b:
+            union = len(stem_a | stem_b)
+            inter = len(stem_a & stem_b)
+            if union > 0 and (inter / union >= 0.4 or inter >= 3):
+                return True
+
+    return False
+
+
+def load_baseline_authority_facts(source_root: Path | None = None) -> list[dict]:
+    """只读读取角色卡、世界书与已锁定 world-bible 中的高权威事实（card / lorebook）。"""
+    root = source_root or character_source_root()
+    out: list[dict] = []
+
+    # 1. 已锁定或含 card 来源的 world-bible.json
+    wb_path = root / 'world-bible.json'
+    if wb_path.exists():
+        try:
+            wb = json.loads(wb_path.read_text(encoding='utf-8'))
+            if isinstance(wb, dict):
+                locked = bool(wb.get('locked', False))
+                sections = wb.get('sections', {}) or {}
+                for sec_name, entries in sections.items():
+                    if not isinstance(entries, list):
+                        continue
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        text = str(entry.get('text', '') or '').strip()
+                        if not text:
+                            continue
+                        src = str(entry.get('source', '') or '').strip()
+                        if src in {'card', 'user'}:
+                            auth = 'card'
+                        elif locked or src == 'lorebook':
+                            auth = 'lorebook'
+                        else:
+                            continue
+                        out.append({
+                            'id': f'fact_wb_{_short_hash(sec_name + ":" + text)}',
+                            'content': text,
+                            'about': [str(entry.get('title', '') or '').strip()] if entry.get('title') else [],
+                            'authority': auth,
+                            'source_refs': [],
+                        })
+        except Exception:
+            logger.debug('Failed to read world-bible.json for authority baseline', exc_info=True)
+
+    # 2. lorebook.json 中 enabled 条目
+    lb_path = root / 'lorebook.json'
+    if lb_path.exists():
+        try:
+            lb = json.loads(lb_path.read_text(encoding='utf-8'))
+            entries = lb.get('entries', []) if isinstance(lb, dict) else (lb if isinstance(lb, list) else [])
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get('enabled', True) is False:
+                    continue
+                content = str(entry.get('content', '') or '').strip()
+                if not content:
+                    continue
+                keys = [str(k).strip() for k in (entry.get('keys') or []) if str(k).strip()]
+                out.append({
+                    'id': f'fact_lb_{_short_hash(content)}',
+                    'content': content,
+                    'about': keys[:6],
+                    'authority': 'lorebook',
+                    'source_refs': [],
+                })
+        except Exception:
+            logger.debug('Failed to read lorebook.json for authority baseline', exc_info=True)
+
+    return out
+
+
+def find_higher_authority_conflict(
+    content: str,
+    about: list[str],
+    candidate_authority: str,
+    session_facts: list[dict],
+    baseline_facts: list[dict] | None = None,
+) -> dict | None:
+    """检查候选事实是否与更高权威的既有事实冲突，返回冲突的那条事实或 None。"""
+    cand_rank = AUTHORITY_RANK.get(candidate_authority, 1)
+    all_facts = list(baseline_facts if baseline_facts is not None else load_baseline_authority_facts()) + list(session_facts or [])
+    for fact in all_facts:
+        fact_rank = AUTHORITY_RANK.get(str(fact.get('authority', 'inferred')), 1)
+        if fact_rank > cand_rank:
+            if is_conflicting_content(content, fact.get('content', ''), about, fact.get('about', [])):
+                return fact
+    return None
+
+
+# ---------------------------------------------------------------------------
+# state.secrets 一次性迁移 & 只读视图渲染
+# ---------------------------------------------------------------------------
+
+def migrate_secrets_if_needed(session_id: str, secrets: list[dict] | None = None) -> bool:
+    """将 V3 state.secrets 一次性拆成 records + world_facts。返回是否执行了迁移。"""
+    with _RECORDS_LOCK:
+        r_store = load_records_store(session_id)
+        if r_store.get('migrated_secrets'):
+            return False
+        if secrets is None:
+            from simple_memory import load_simple_state
+            secrets = load_simple_state(session_id).get('secrets', []) or []
+        if not secrets:
+            r_store['migrated_secrets'] = True
+            save_records_store(session_id, r_store)
+            return False
+
+        f_store = load_world_facts_store(session_id)
+        existing_rec_ids = {r['id'] for r in r_store['items']}
+        existing_fact_ids = {f['id'] for f in f_store['items']}
+
+        for idx, sec in enumerate(secrets):
+            if not isinstance(sec, dict):
+                continue
+            content = str(sec.get('content', '') or '').strip()
+            if not content:
+                continue
+            owner = canonical_owner(str(sec.get('owner', '') or '').strip())
+            about = [owner] if owner else []
+
+            # 真相本身 -> world_facts
+            fid = make_fact_id('inferred', content, salt=f'mig_{idx}')
+            if fid not in existing_fact_ids:
+                f_store['items'].append(_normalize_world_fact({
+                    'id': fid,
+                    'content': content,
+                    'about': about,
+                    'authority': 'inferred',
+                    'source_refs': [],
+                }))
+                existing_fact_ids.add(fid)
+
+            # owner 与 knowers -> 每人一条 truth=True
+            knowers: list[str] = []
+            if owner:
+                knowers.append(owner)
+            for k in (sec.get('knowers') or []):
+                ck = canonical_owner(str(k or '').strip())
+                if ck and ck not in knowers:
+                    knowers.append(ck)
+            for person in knowers:
+                ks = 'witnessed' if person == owner else 'told'
+                cert = 0.95 if person == owner else 0.80
+                rid = make_record_id(person, content, ks, 0, salt=f'mig_{idx}')
+                if rid not in existing_rec_ids:
+                    r_store['items'].append(_normalize_record({
+                        'id': rid,
+                        'owner': person,
+                        'about': about,
+                        'content': content,
+                        'knowledge_source': ks,
+                        'certainty': cert,
+                        'truth': True,
+                        'told_by': owner if ks == 'told' and owner != person else '',
+                        'lie_ref': '',
+                        'source_refs': [],
+                        'created_turn': 0,
+                        'last_hit_turn': 0,
+                        'importance': 0.7,
+                    }))
+                    existing_rec_ids.add(rid)
+
+            # misbelief -> 每项一条 false_belief
+            misbelief = sec.get('misbelief') if isinstance(sec.get('misbelief'), dict) else {}
+            for person_raw, mis_content in misbelief.items():
+                person = canonical_owner(str(person_raw or '').strip())
+                mc = str(mis_content or '').strip()
+                if not person or not mc:
+                    continue
+                rid = make_record_id(person, mc, 'false_belief', 0, salt=f'mig_{idx}')
+                if rid not in existing_rec_ids:
+                    r_store['items'].append(_normalize_record({
+                        'id': rid,
+                        'owner': person,
+                        'about': about,
+                        'content': mc,
+                        'knowledge_source': 'false_belief',
+                        'certainty': 0.70,
+                        'truth': False,
+                        'source_refs': [],
+                        'created_turn': 0,
+                        'last_hit_turn': 0,
+                        'importance': 0.6,
+                    }))
+                    existing_rec_ids.add(rid)
+
+            # suspects -> 每项一条 inferred (certainty 0.4)
+            suspects = sec.get('suspects') if isinstance(sec.get('suspects'), dict) else {}
+            for person_raw, sus_content in suspects.items():
+                person = canonical_owner(str(person_raw or '').strip())
+                sc = str(sus_content or '').strip()
+                if not person or not sc:
+                    continue
+                rid = make_record_id(person, sc, 'inferred', 0, salt=f'mig_{idx}')
+                if rid not in existing_rec_ids:
+                    r_store['items'].append(_normalize_record({
+                        'id': rid,
+                        'owner': person,
+                        'about': about,
+                        'content': sc,
+                        'knowledge_source': 'inferred',
+                        'certainty': 0.40,
+                        'truth': 'unknown',
+                        'source_refs': [],
+                        'created_turn': 0,
+                        'last_hit_turn': 0,
+                        'importance': 0.5,
+                    }))
+                    existing_rec_ids.add(rid)
+
+        r_store['migrated_secrets'] = True
+        save_world_facts_store(session_id, f_store)
+        save_records_store(session_id, r_store)
+        return True
+
+
+def render_secrets_view(session_id: str) -> list[dict]:
+    """从 records.json 渲染只读的 state.secrets 视图，保持 /api/memory 兼容。"""
+    records = [r for r in load_records(session_id) if not r.get('flagged_wrong')]
+    if not records:
+        return []
+
+    grouped: dict[str, dict] = {}
+    false_or_suspect: list[dict] = []
+
+    for r in records:
+        content = r['content']
+        owner = r['owner']
+        if content.startswith('我对') and '说了假话：' in content:
+            continue
+        if r['knowledge_source'] == 'false_belief' or r['truth'] is False:
+            false_or_suspect.append(r)
+            continue
+        if r['knowledge_source'] == 'inferred' and r['certainty'] <= 0.5:
+            false_or_suspect.append(r)
+            continue
+        if r['truth'] is True:
+            entry = grouped.setdefault(content, {
+                'content': content,
+                'owner': owner if r['knowledge_source'] == 'witnessed' else '',
+                'knowers': [],
+                'misbelief': {},
+                'suspects': {},
+                '_about': set(r.get('about', [])),
+            })
+            if not entry['owner'] and r['knowledge_source'] == 'witnessed':
+                entry['owner'] = owner
+            if owner and owner not in entry['knowers']:
+                entry['knowers'].append(owner)
+            entry['_about'].update(r.get('about', []))
+
+    # 把误信/怀疑挂到对应的秘密条目上（按 about 或内容匹配）
+    for r in false_or_suspect:
+        matched = None
+        r_about = set(r.get('about', []))
+        for entry in grouped.values():
+            if (r_about and (r_about & entry['_about'])) or entry['owner'] in r_about:
+                matched = entry
+                break
+        if matched is None:
+            # 独立成条
+            entry = grouped.setdefault(r['content'], {
+                'content': r['content'],
+                'owner': r['owner'],
+                'knowers': [],
+                'misbelief': {},
+                'suspects': {},
+                '_about': set(r.get('about', [])),
+            })
+            matched = entry
+        if r['knowledge_source'] == 'false_belief' or r['truth'] is False:
+            matched['misbelief'][r['owner']] = r['content']
+        else:
+            matched['suspects'][r['owner']] = r['content']
+
+    out: list[dict] = []
+    for entry in list(grouped.values())[-8:]:
+        owner = entry['owner'] or (entry['knowers'][0] if entry['knowers'] else '')
+        out.append({
+            'content': entry['content'],
+            'owner': owner,
+            'knowers': entry['knowers'],
+            'misbelief': entry['misbelief'],
+            'suspects': entry['suspects'],
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 本轮抽取落地（facts / told / corrections）
+# ---------------------------------------------------------------------------
+
+def _present_actors_from_state(state: dict) -> list[str]:
+    raw = state.get('onstage')
+    if raw is None:
+        raw = state.get('onstage_npcs', [])
+    actors = ['主角']
+    seen = {'主角'}
+    for item in (raw or []):
+        name = canonical_owner(str(item or '').strip())
+        if name and name not in seen and not is_protagonist_alias(name):
+            seen.add(name)
+            actors.append(name)
+    return actors
+
+
+def _is_actor_present(name: str, present_actors: list[str]) -> bool:
+    cn = canonical_owner(name)
+    if not cn:
+        return False
+    if is_protagonist_alias(cn):
+        return True
+    return cn in set(present_actors)
+
+
+def _upsert_world_fact(items: list[dict], new_fact: dict) -> dict:
+    for it in items:
+        if it['content'] == new_fact['content'] and it['authority'] == new_fact['authority']:
+            existing_refs = {(r.get('turn_id'), r.get('role'), r.get('hash')) for r in it.get('source_refs', [])}
+            for ref in new_fact.get('source_refs', []):
+                key = (ref.get('turn_id'), ref.get('role'), ref.get('hash'))
+                if key not in existing_refs:
+                    it['source_refs'].append(ref)
+                    existing_refs.add(key)
+            for ab in new_fact.get('about', []):
+                if ab not in it['about']:
+                    it['about'].append(ab)
+            return it
+    items.append(new_fact)
+    return new_fact
+
+
+def _upsert_record(items: list[dict], new_rec: dict) -> dict:
+    for it in items:
+        if (
+            it['owner'] == new_rec['owner']
+            and it['content'] == new_rec['content']
+            and it['knowledge_source'] == new_rec['knowledge_source']
+        ):
+            existing_refs = {(r.get('turn_id'), r.get('role'), r.get('hash')) for r in it.get('source_refs', [])}
+            for ref in new_rec.get('source_refs', []):
+                key = (ref.get('turn_id'), ref.get('role'), ref.get('hash'))
+                if key not in existing_refs:
+                    it['source_refs'].append(ref)
+                    existing_refs.add(key)
+            return it
+    items.append(new_rec)
+    return new_rec
+
+
+def ingest_turn_extraction(
+    session_id: str,
+    turn: int,
+    *,
+    state: dict,
+    parsed: dict,
+    reply_hash: str,
+    baseline_facts: list[dict] | None = None,
+) -> dict:
+    """将 generate_turn_summary 解析出的 facts / told / corrections 经代码校验后落盘。
+
+    任意新增字段缺失或格式异常只跳过对应条目，不影响主流程。
+    """
+    turn_id = f'turn-{int(turn):04d}'
+    source_refs = [{'turn_id': turn_id, 'role': 'analysis', 'hash': reply_hash or ''}]
+    present_actors = _present_actors_from_state(state or {})
+
+    stats = {
+        'facts_written': 0,
+        'facts_rejected_conflict': 0,
+        'told_written': 0,
+        'told_rejected_offstage': 0,
+        'lies_modeled': 0,
+        'corrections_written': 0,
+        'corrections_blocked_card': 0,
+    }
+
+    with _RECORDS_LOCK:
+        r_store = load_records_store(session_id)
+        f_store = load_world_facts_store(session_id)
+        records = r_store['items']
+        facts = f_store['items']
+        b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
+
+        # 1. corrections[] -> world_facts (authority=player_correction)
+        raw_corrections = parsed.get('corrections') if isinstance(parsed, dict) else None
+        if isinstance(raw_corrections, list):
+            for idx, item in enumerate(raw_corrections):
+                if isinstance(item, str):
+                    content = item.strip()
+                    about: list[str] = []
+                elif isinstance(item, dict):
+                    content = str(item.get('content', '') or '').strip()
+                    about = _normalize_about(item.get('about', []))
+                else:
+                    continue
+                if not content:
+                    continue
+                conflict = find_higher_authority_conflict(
+                    content, about, 'player_correction', facts, baseline_facts=b_facts,
+                )
+                if conflict and conflict.get('authority') == 'card':
+                    logger.warning(
+                        'Player correction conflicts with card fact (turn=%d): %s vs %s',
+                        turn, content, conflict.get('content', ''),
+                    )
+                    r_store['notices'].append({
+                        'type': 'correction_card_conflict',
+                        'turn': turn,
+                        'turn_id': turn_id,
+                        'content': content,
+                        'conflict_with': conflict.get('content', ''),
+                        'message': f'玩家纠正“{content}”与角色卡设定“{conflict.get("content", "")}”冲突，未自动写入。',
+                    })
+                    stats['corrections_blocked_card'] += 1
+                    continue
+
+                fid = make_fact_id('player_correction', content, salt=f'{turn}_{idx}')
+                _upsert_world_fact(facts, _normalize_world_fact({
+                    'id': fid,
+                    'content': content,
+                    'about': about,
+                    'authority': 'player_correction',
+                    'source_refs': copy.deepcopy(source_refs),
+                }))
+                stats['corrections_written'] += 1
+
+        # 2. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
+        raw_facts = parsed.get('facts') if isinstance(parsed, dict) else None
+        if isinstance(raw_facts, list):
+            for idx, item in enumerate(raw_facts):
+                if isinstance(item, str):
+                    content = item.strip()
+                    about = []
+                elif isinstance(item, dict):
+                    content = str(item.get('content', '') or '').strip()
+                    about = _normalize_about(item.get('about', []))
+                else:
+                    continue
+                if not content:
+                    continue
+
+                conflict = find_higher_authority_conflict(
+                    content, about, 'inferred', facts, baseline_facts=b_facts,
+                )
+                if conflict:
+                    logger.warning(
+                        'Inferred fact rejected due to higher-authority conflict (turn=%d): %s vs %s',
+                        turn, content, conflict.get('content', ''),
+                    )
+                    stats['facts_rejected_conflict'] += 1
+                    continue
+
+                fid = make_fact_id('inferred', content, salt=f'{turn}_{idx}')
+                _upsert_world_fact(facts, _normalize_world_fact({
+                    'id': fid,
+                    'content': content,
+                    'about': about,
+                    'authority': 'inferred',
+                    'source_refs': copy.deepcopy(source_refs),
+                }))
+                stats['facts_written'] += 1
+
+                # 只给本轮在场者写入 witnessed；不在场者绝不写 witnessed
+                for actor in present_actors:
+                    rid = make_record_id(actor, content, 'witnessed', turn, salt=f'{idx}')
+                    _upsert_record(records, _normalize_record({
+                        'id': rid,
+                        'owner': actor,
+                        'about': about,
+                        'content': content,
+                        'knowledge_source': 'witnessed',
+                        'certainty': DEFAULT_CERTAINTY['witnessed'],
+                        'truth': True,
+                        'told_by': '',
+                        'lie_ref': '',
+                        'source_refs': copy.deepcopy(source_refs),
+                        'created_turn': turn,
+                        'last_hit_turn': turn,
+                        'importance': 0.65,
+                    }))
+
+        # 3. told[] -> 校验 speaker & listener 都在场，处理说谎与权威冲突降级
+        raw_told = parsed.get('told') if isinstance(parsed, dict) else None
+        if isinstance(raw_told, list):
+            for idx, item in enumerate(raw_told):
+                if not isinstance(item, dict):
+                    continue
+                speaker_raw = str(item.get('speaker', '') or '').strip()
+                listener_raw = str(item.get('listener', '') or '').strip()
+                content = str(item.get('content', '') or '').strip()
+                about = _normalize_about(item.get('about', []))
+                if not speaker_raw or not listener_raw or not content:
+                    continue
+
+                if not _is_actor_present(speaker_raw, present_actors) or not _is_actor_present(listener_raw, present_actors):
+                    logger.warning(
+                        'Rejected told record because speaker or listener is not onstage (turn=%d): speaker=%s listener=%s present=%s',
+                        turn, speaker_raw, listener_raw, present_actors,
+                    )
+                    stats['told_rejected_offstage'] += 1
+                    continue
+
+                speaker = canonical_owner(speaker_raw)
+                listener = canonical_owner(listener_raw)
+                speaker_believes = _normalize_truth(item.get('speaker_believes', 'unknown'))
+
+                # 检查说话者名下是否已有与之相反的 truth=True 记录
+                speaker_knows_opposite = any(
+                    r['owner'] == speaker
+                    and r['truth'] is True
+                    and not r.get('flagged_wrong')
+                    and is_conflicting_content(content, r['content'], about, r.get('about', []))
+                    for r in records
+                )
+
+                is_lie = (speaker_believes is False) or speaker_knows_opposite
+                if is_lie:
+                    lie_content = f'我对{listener}说了假话：{content}'
+                    lie_rid = make_record_id(speaker, lie_content, 'witnessed', turn, salt=f'lie_{idx}')
+                    _upsert_record(records, _normalize_record({
+                        'id': lie_rid,
+                        'owner': speaker,
+                        'about': list(dict.fromkeys(about + [listener])),
+                        'content': lie_content,
+                        'knowledge_source': 'witnessed',
+                        'certainty': DEFAULT_CERTAINTY['witnessed'],
+                        'truth': True,
+                        'told_by': '',
+                        'lie_ref': '',
+                        'source_refs': copy.deepcopy(source_refs),
+                        'created_turn': turn,
+                        'last_hit_turn': turn,
+                        'importance': 0.75,
+                    }))
+                    listener_rid = make_record_id(listener, content, 'told', turn, salt=f'told_{idx}')
+                    _upsert_record(records, _normalize_record({
+                        'id': listener_rid,
+                        'owner': listener,
+                        'about': about,
+                        'content': content,
+                        'knowledge_source': 'told',
+                        'certainty': DEFAULT_CERTAINTY['told'],
+                        'truth': False,
+                        'told_by': speaker,
+                        'lie_ref': lie_rid,
+                        'source_refs': copy.deepcopy(source_refs),
+                        'created_turn': turn,
+                        'last_hit_turn': turn,
+                        'importance': 0.65,
+                    }))
+                    stats['lies_modeled'] += 1
+                    stats['told_written'] += 1
+                    continue
+
+                # 非刻意说谎，检查是否与更高权威世界事实冲突 -> 降级为 false_belief
+                conflict = find_higher_authority_conflict(
+                    content, about, 'inferred', facts, baseline_facts=b_facts,
+                )
+                if conflict:
+                    # 说话者误信，听者也得到 false_belief
+                    sp_rid = make_record_id(speaker, content, 'false_belief', turn, salt=f'fb_sp_{idx}')
+                    _upsert_record(records, _normalize_record({
+                        'id': sp_rid,
+                        'owner': speaker,
+                        'about': about,
+                        'content': content,
+                        'knowledge_source': 'false_belief',
+                        'certainty': 0.70,
+                        'truth': False,
+                        'told_by': '',
+                        'lie_ref': '',
+                        'source_refs': copy.deepcopy(source_refs),
+                        'created_turn': turn,
+                        'last_hit_turn': turn,
+                        'importance': 0.60,
+                    }))
+                    li_rid = make_record_id(listener, content, 'false_belief', turn, salt=f'fb_li_{idx}')
+                    _upsert_record(records, _normalize_record({
+                        'id': li_rid,
+                        'owner': listener,
+                        'about': about,
+                        'content': content,
+                        'knowledge_source': 'false_belief',
+                        'certainty': DEFAULT_CERTAINTY['told'],
+                        'truth': False,
+                        'told_by': speaker,
+                        'lie_ref': '',
+                        'source_refs': copy.deepcopy(source_refs),
+                        'created_turn': turn,
+                        'last_hit_turn': turn,
+                        'importance': 0.60,
+                    }))
+                    stats['told_written'] += 1
+                    continue
+
+                truth_val: bool | str = True if speaker_believes is True else 'unknown'
+                li_rid = make_record_id(listener, content, 'told', turn, salt=f'told_{idx}')
+                _upsert_record(records, _normalize_record({
+                    'id': li_rid,
+                    'owner': listener,
+                    'about': about,
+                    'content': content,
+                    'knowledge_source': 'told',
+                    'certainty': DEFAULT_CERTAINTY['told'],
+                    'truth': truth_val,
+                    'told_by': speaker,
+                    'lie_ref': '',
+                    'source_refs': copy.deepcopy(source_refs),
+                    'created_turn': turn,
+                    'last_hit_turn': turn,
+                    'importance': 0.65,
+                }))
+                stats['told_written'] += 1
+
+        r_store['notices'] = r_store['notices'][-50:]
+        save_world_facts_store(session_id, f_store)
+        save_records_store(session_id, r_store)
+
+    return stats

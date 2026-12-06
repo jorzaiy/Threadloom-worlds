@@ -29,6 +29,12 @@ try:
         set_active_character_override,
     )
     from runtime_store import load_history_turn_pair
+    from memory_records import (
+        ingest_turn_extraction,
+        is_records_enabled,
+        migrate_secrets_if_needed,
+        render_secrets_view,
+    )
 except ImportError:
     from .atomic_io import atomic_write_json, atomic_write_text
     from .model_client import call_model
@@ -42,6 +48,12 @@ except ImportError:
         set_active_character_override,
     )
     from .runtime_store import load_history_turn_pair
+    from .memory_records import (
+        ingest_turn_extraction,
+        is_records_enabled,
+        migrate_secrets_if_needed,
+        render_secrets_view,
+    )
 
 # 模块级会话锁获取函数（避免在顶层直接 import server 导致循环依赖）
 def session_lock(session_id: str) -> threading.Lock:
@@ -720,7 +732,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     }
 
     reply_hash = hashlib.sha1(narrator_reply.encode('utf-8')).hexdigest()
-    return {
+    out_record = {
         'turn': turn,
         'turn_id': f'turn-{turn:04d}',
         'reply_hash': reply_hash,
@@ -732,6 +744,16 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         'model': model_cfg.get('model', ''),
         'updated_at': int(time.time() * 1000),
     }
+    if is_records_enabled():
+        try:
+            out_record['_records_extraction'] = {
+                'facts': parsed.get('facts', []) if isinstance(parsed.get('facts'), list) else [],
+                'told': parsed.get('told', []) if isinstance(parsed.get('told'), list) else [],
+                'corrections': parsed.get('corrections', []) if isinstance(parsed.get('corrections'), list) else [],
+            }
+        except Exception:
+            logger.warning('Failed to extract records payload for turn %d; skipping extra fields', turn)
+    return out_record
 
 
 def _memory_thresholds() -> tuple[int, int]:
@@ -951,11 +973,26 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
             if current.get('edited'):
                 logger.info("Discarding turn summary for turn %d (user manually edited it)", t_num)
                 return
+            records_extraction = result.pop('_records_extraction', None)
             upsert_turn_summary(session_id, result)
             # 只有在这一轮仍是最新一轮时才更新全局 state.json
             latest_turns = load_turn_summaries(session_id)
             if latest_turns and int(latest_turns[-1].get('turn', 0) or 0) == t_num:
                 save_simple_state(session_id, result['state_after'])
+            if is_records_enabled():
+                try:
+                    prev_state = load_simple_state(session_id)
+                    migrate_secrets_if_needed(session_id, prev_state.get('secrets', []))
+                    if isinstance(records_extraction, dict):
+                        ingest_turn_extraction(
+                            session_id,
+                            t_num,
+                            state=result.get('state_after', {}),
+                            parsed=records_extraction,
+                            reply_hash=result.get('reply_hash', ''),
+                        )
+                except Exception:
+                    logger.exception("Failed to ingest subjective records for turn %d", t_num)
         else:
             failed = dict(current)
             failed['status'] = 'failed'

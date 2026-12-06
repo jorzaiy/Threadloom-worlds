@@ -21,7 +21,8 @@
     "big_every": 100,
     "super_every": 5,
     "consolidate_every_turns": 2,
-    "skeleton_keeper_enabled": true
+    "skeleton_keeper_enabled": true,
+    "records_enabled": false
   },
   "model_defaults": {
     "narrator": {

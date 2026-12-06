@@ -705,9 +705,20 @@ class Handler(BaseHTTPRequestHandler):
             load_turn_summaries,
             _memory_thresholds,
         )
+        from memory_records import (
+            is_records_enabled,
+            load_records_store,
+            migrate_secrets_if_needed,
+            render_secrets_view,
+        )
         clean_stale_regenerating_flags(session_id)
         big_every, super_every = _memory_thresholds()
         state = load_simple_state(session_id)
+        records_notices = []
+        if is_records_enabled():
+            migrate_secrets_if_needed(session_id, state.get('secrets', []))
+            state = {**state, 'secrets': render_secrets_view(session_id)}
+            records_notices = load_records_store(session_id).get('notices', [])
         turn_summaries = load_turn_summaries(session_id)
         big_summaries = load_big_summaries(session_id)
         super_summaries = load_super_summaries(session_id)
@@ -722,7 +733,7 @@ class Handler(BaseHTTPRequestHandler):
         current_super_progress = ok_bigs % super_every
         super_progress_str = f"大总结 {current_super_progress}/{super_every}"
 
-        return self._send(200, {
+        payload = {
             'session_id': session_id,
             'state': state,
             'turn_summaries': turn_summaries,
@@ -733,7 +744,10 @@ class Handler(BaseHTTPRequestHandler):
                 'big_summary': big_progress_str,
                 'super_summary': super_progress_str,
             },
-        })
+        }
+        if is_records_enabled():
+            payload['records_notices'] = records_notices
+        return self._send(200, payload)
 
     def _get_history(self, parsed, qs):
         session_id = self._resolve_scoped_session((qs.get('session_id') or [''])[0], allow_missing=True)

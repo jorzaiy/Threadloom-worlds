@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""M1 单元测试：主观记录、客观事实、在场校验、说谎建模、一致性裁决、secrets 迁移与开关。"""
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'backend'))
+
+import memory_records as mr
+import simple_memory as sm
+from server import Handler
+
+
+def _patch_env(monkeypatch, tmp_path, *, records_enabled=True):
+    def _fake_resolve(sid, create=False):
+        d = tmp_path / sid
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    monkeypatch.setattr('memory_records.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('simple_memory.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('runtime_store.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': records_enabled}})
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+
+
+def test_records_disabled_matches_main_behavior(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=False)
+    sid = 'm1_disabled'
+    assert mr.is_records_enabled() is False
+
+    # 写入一轮 history 并 mock call_model
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我走进药铺'},
+        {'role': 'assistant', 'content': '林大夫正在抓药。', 'completion_status': 'complete'},
+    ])
+    sm.upsert_turn_summary(sid, {
+        'turn': 1,
+        'turn_id': 'turn-0001',
+        'reply_hash': sm._current_reply_hash(sid, 1),
+        'status': 'pending',
+    })
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        json.dumps({
+            'summary': '主角走进药铺。',
+            'state': {'time': '上午', 'location': '药铺', 'onstage': ['林大夫'], 'goal': '买药', 'risks': [], 'items': [], 'secrets': []},
+            'facts': [{'content': '林大夫在药铺抓药', 'about': ['林大夫', '药铺']}],
+        }, ensure_ascii=False),
+        {},
+    ))
+    t_rec = sm._find_turn_record(sid, 1)
+    sm._process_turn_summary(sid, t_rec, None)
+
+    assert not mr.records_path(sid).exists()
+    assert not mr.world_facts_path(sid).exists()
+
+
+def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_onstage'
+
+    stats = mr.ingest_turn_extraction(
+        sid,
+        1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'facts': [{'content': '药铺柜台下藏着一本账簿', 'about': ['药铺', '账簿']}],
+            'told': [
+                {'speaker': '林大夫', 'listener': '主角', 'content': '井水昨夜变苦了', 'speaker_believes': True},
+                {'speaker': '陈掌柜', 'listener': '主角', 'content': '我在客栈等你', 'speaker_believes': True},  # 陈掌柜不在场
+                {'speaker': '林大夫', 'listener': '小六子', 'content': '快去关门', 'speaker_believes': True},  # 小六子不在场
+            ],
+        },
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+
+    assert stats['facts_written'] == 1
+    assert stats['told_written'] == 1
+    assert stats['told_rejected_offstage'] == 2
+
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1
+    assert facts[0]['id'].startswith('fact_')
+    assert facts[0]['authority'] == 'inferred'
+
+    records = mr.load_records(sid)
+    witnessed_owners = {r['owner'] for r in records if r['knowledge_source'] == 'witnessed'}
+    assert witnessed_owners == {'主角', '林大夫'}
+    assert '陈掌柜' not in witnessed_owners
+    assert '小六子' not in witnessed_owners
+
+    told_recs = [r for r in records if r['knowledge_source'] == 'told']
+    assert len(told_recs) == 1
+    assert told_recs[0]['owner'] == '主角'
+    assert told_recs[0]['told_by'] == '林大夫'
+    assert told_recs[0]['truth'] is True
+
+
+def test_lying_modeling_via_speaker_believes_and_known_opposite(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_lying'
+
+    # 第1轮：林大夫亲眼知道“地窖里藏着黑箱子”
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={'facts': [{'content': '地窖里藏着黑箱子', 'about': ['地窖', '黑箱子']}]},
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+    # 第2轮：小六子在场，林大夫对主角说“地窖里没有黑箱子”（即使 speaker_believes 标 unknown，也会因已知相反 truth=True 判为说谎）
+    stats = mr.ingest_turn_extraction(
+        sid, 2,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'told': [
+                {'speaker': '林大夫', 'listener': '主角', 'content': '地窖里没有黑箱子', 'about': ['地窖', '黑箱子'], 'speaker_believes': 'unknown'},
+                {'speaker': '林大夫', 'listener': '主角', 'content': '我是本地郎中世家', 'about': ['林大夫'], 'speaker_believes': False},
+            ],
+        },
+        reply_hash='h2',
+        baseline_facts=[],
+    )
+
+    assert stats['lies_modeled'] == 2
+    records = mr.load_records(sid)
+    liar_recs = [r for r in records if r['owner'] == '林大夫' and '说了假话' in r['content']]
+    listener_lies = [r for r in records if r['owner'] == '主角' and r['truth'] is False]
+    assert len(liar_recs) == 2
+    assert len(listener_lies) == 2
+    liar_ids = {r['id'] for r in liar_recs}
+    for lr in listener_lies:
+        assert lr['lie_ref'] in liar_ids
+        assert lr['told_by'] == '林大夫'
+
+
+def test_authority_conflict_adjudication(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_authority'
+
+    baseline = [
+        {'id': 'fact_card_1', 'content': '林大夫是青石镇土生土长的医师', 'about': ['林大夫'], 'authority': 'card', 'source_refs': []},
+        {'id': 'fact_lb_1', 'content': '镇东古井井水有毒', 'about': ['古井', '井水'], 'authority': 'lorebook', 'source_refs': []},
+    ]
+
+    stats = mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'facts': [
+                {'content': '镇东古井井水没有毒', 'about': ['古井', '井水']},  # 与 lorebook 冲突 -> 拒绝写 world_facts
+            ],
+            'told': [
+                {'speaker': '林大夫', 'listener': '主角', 'content': '镇东古井井水没有毒', 'about': ['古井', '井水'], 'speaker_believes': True},
+            ],
+            'corrections': [
+                {'content': '林大夫不是青石镇土生土长的医师', 'about': ['林大夫']},  # 与 card 冲突 -> 不自动写，留提示
+                {'content': '药铺每天辰时开门', 'about': ['药铺']},  # 不冲突 -> 写入 player_correction
+            ],
+        },
+        reply_hash='h1',
+        baseline_facts=baseline,
+    )
+
+    assert stats['facts_rejected_conflict'] == 1
+    assert stats['facts_written'] == 0
+    assert stats['corrections_blocked_card'] == 1
+    assert stats['corrections_written'] == 1
+
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1
+    assert facts[0]['authority'] == 'player_correction'
+    assert facts[0]['content'] == '药铺每天辰时开门'
+
+    # told 与 lorebook 冲突降级为 false_belief
+    records = mr.load_records(sid)
+    fb_recs = [r for r in records if r['knowledge_source'] == 'false_belief']
+    assert len(fb_recs) == 2
+    assert {r['owner'] for r in fb_recs} == {'林大夫', '主角'}
+
+    # 与 card 冲突的玩家纠正留有面板提示
+    notices = mr.load_records_store(sid)['notices']
+    assert len(notices) == 1
+    assert notices[0]['type'] == 'correction_card_conflict'
+
+
+def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_migrate'
+
+    sm.save_simple_state(sid, {
+        'time': '子时',
+        'location': '客栈',
+        'onstage': ['掌柜'],
+        'goal': '查明真相',
+        'risks': [],
+        'items': [],
+        'secrets': [{
+            'content': '暗格里藏着密信',
+            'owner': '掌柜',
+            'knowers': ['小六子'],
+            'misbelief': {'主角': '以为暗格是空的'},
+            'suspects': {'捕快': '察觉掌柜神色慌张'},
+        }],
+    })
+
+    migrated = mr.migrate_secrets_if_needed(sid)
+    assert migrated is True
+    # 幂等：第二次不再重复迁移
+    assert mr.migrate_secrets_if_needed(sid) is False
+
+    records = mr.load_records(sid)
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1
+    assert facts[0]['content'] == '暗格里藏着密信'
+    assert any(r['owner'] == '掌柜' and r['truth'] is True for r in records)
+    assert any(r['owner'] == '小六子' and r['truth'] is True for r in records)
+    assert any(r['owner'] == '主角' and r['knowledge_source'] == 'false_belief' for r in records)
+    assert any(r['owner'] == '捕快' and r['knowledge_source'] == 'inferred' and r['certainty'] == 0.4 for r in records)
+
+    view = mr.render_secrets_view(sid)
+    assert len(view) == 1
+    assert view[0]['content'] == '暗格里藏着密信'
+    assert '掌柜' in view[0]['knowers']
+    assert '小六子' in view[0]['knowers']
+    assert view[0]['misbelief'].get('主角') == '以为暗格是空的'
+    assert view[0]['suspects'].get('捕快') == '察觉掌柜神色慌张'
+
+    # 验证 /api/memory 返回的 state.secrets 保持兼容格式
+    class _Dummy(Handler):
+        def __init__(self):
+            self.headers = {'Authorization': 'Bearer t'}
+            self.client_address = ('127.0.0.1', 8000)
+            self.status = None
+            self.data = None
+        def _resolve_scoped_session(self, raw, allow_missing=False):
+            return raw or sid
+        def _send(self, status, payload):
+            self.status = status
+            self.data = payload
+            return payload
+
+    h = _Dummy()
+    h._get_memory(None, {'session_id': [sid]})
+    assert h.status == 200
+    assert h.data['state']['secrets'][0]['content'] == '暗格里藏着密信'
+    assert 'records_notices' in h.data
+
+
+def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_malformed'
+
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我敲门'},
+        {'role': 'assistant', 'content': '门开了。', 'completion_status': 'complete'},
+    ])
+    sm.upsert_turn_summary(sid, {
+        'turn': 1,
+        'turn_id': 'turn-0001',
+        'reply_hash': sm._current_reply_hash(sid, 1),
+        'status': 'pending',
+    })
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        json.dumps({
+            'summary': '主角敲门，门开了。',
+            'state': {'time': '上午', 'location': '门口', 'onstage': [], 'goal': '进门', 'risks': [], 'items': [], 'secrets': []},
+            'facts': 'not-a-list',
+            'told': [123, {'speaker': '', 'content': 'bad'}],
+            'corrections': None,
+        }, ensure_ascii=False),
+        {},
+    ))
+    t_rec = sm._find_turn_record(sid, 1)
+    sm._process_turn_summary(sid, t_rec, None)
+    loaded = sm.load_turn_summaries(sid)
+    assert loaded[0]['status'] == 'ok'
+    assert loaded[0]['summary'] == '主角敲门，门开了。'
