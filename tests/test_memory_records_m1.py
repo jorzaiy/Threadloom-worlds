@@ -331,45 +331,11 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_migrate'
 
-    sm.save_simple_state(sid, {
-        'time': '子时',
-        'location': '客栈',
-        'onstage': ['掌柜'],
-        'goal': '查明真相',
-        'risks': [],
-        'items': [],
-        'secrets': [{
-            'content': '暗格里藏着密信',
-            'owner': '掌柜',
-            'knowers': ['小六子'],
-            'misbelief': {'主角': '以为暗格是空的'},
-            'suspects': {'捕快': '察觉掌柜神色慌张'},
-        }],
-    })
+    # 0. secrets 为空时不得置 migrated_secrets=True
+    assert mr.migrate_secrets_if_needed(sid, []) is False
+    assert mr.load_records_store(sid)['migrated_secrets'] is False
 
-    migrated = mr.migrate_secrets_if_needed(sid)
-    assert migrated is True
-    # 幂等：第二次不再重复迁移
-    assert mr.migrate_secrets_if_needed(sid) is False
-
-    records = mr.load_records(sid)
-    facts = mr.load_world_facts(sid)
-    assert len(facts) == 1
-    assert facts[0]['content'] == '暗格里藏着密信'
-    assert any(r['owner'] == '掌柜' and r['truth'] is True for r in records)
-    assert any(r['owner'] == '小六子' and r['truth'] is True for r in records)
-    assert any(r['owner'] == '主角' and r['knowledge_source'] == 'false_belief' for r in records)
-    assert any(r['owner'] == '捕快' and r['knowledge_source'] == 'inferred' and r['certainty'] == 0.4 for r in records)
-
-    view = mr.render_secrets_view(sid)
-    assert len(view) == 1
-    assert view[0]['content'] == '暗格里藏着密信'
-    assert '掌柜' in view[0]['knowers']
-    assert '小六子' in view[0]['knowers']
-    assert view[0]['misbelief'].get('主角') == '以为暗格是空的'
-    assert view[0]['suspects'].get('捕快') == '察觉掌柜神色慌张'
-
-    # 验证 /api/memory 返回的 state.secrets 保持兼容格式
+    # 1. GET /api/memory 不做任何写入
     class _Dummy(Handler):
         def __init__(self):
             self.headers = {'Authorization': 'Bearer t'}
@@ -383,10 +349,59 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
             self.data = payload
             return payload
 
+    original_secrets = [{
+        'content': '暗格里藏着密信',
+        'owner': '掌柜',
+        'knowers': ['小六子'],
+        'misbelief': {'主角': '以为暗格是空的'},
+        'suspects': {'捕快': '察觉掌柜神色慌张'},
+    }]
+    sm.save_simple_state(sid, {
+        'time': '子时',
+        'location': '客栈',
+        'onstage': ['掌柜'],
+        'goal': '查明真相',
+        'risks': [],
+        'items': [],
+        'secrets': original_secrets,
+    })
+
+    h_before = _Dummy()
+    h_before._get_memory(None, {'session_id': [sid]})
+    assert h_before.status == 200
+    assert not mr.records_path(sid).exists()  # GET 不写入 records.json
+
+    # 2. 写入普通 witnessed 事实，确认不会被 render_secrets_view 当成 secret
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['掌柜']},
+        parsed={'facts': [{'content': '客栈大门紧闭', 'about': ['客栈']}]},
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+
+    # 3. 执行迁移（带 source_refs）并做往返测试：迁移 -> 渲染 -> 与原 secrets 结构相等
+    migrated = mr.migrate_secrets_if_needed(sid, turn=1, reply_hash='h1')
+    assert migrated is True
+    assert mr.migrate_secrets_if_needed(sid, turn=1, reply_hash='h1') is False
+
+    records = mr.load_records(sid)
+    facts = mr.load_world_facts(sid)
+    assert any(f['content'] == '暗格里藏着密信' for f in facts)
+    assert any(r['owner'] == '掌柜' and r['truth'] is True and r['source_refs'][0]['turn_id'] == 'turn-0001' for r in records)
+    assert any(r['owner'] == '小六子' and r['truth'] is True for r in records)
+    assert any(r['owner'] == '主角' and r['knowledge_source'] == 'false_belief' for r in records)
+    assert any(r['owner'] == '捕快' and r['knowledge_source'] == 'inferred' and r['certainty'] == 0.4 for r in records)
+
+    view = mr.render_secrets_view(sid)
+    assert view == original_secrets
+    assert '掌柜' not in view[0]['knowers']  # knowers 不含 owner
+
+    # 验证 /api/memory 返回的 state.secrets 保持兼容格式
     h = _Dummy()
     h._get_memory(None, {'session_id': [sid]})
     assert h.status == 200
-    assert h.data['state']['secrets'][0]['content'] == '暗格里藏着密信'
+    assert h.data['state']['secrets'] == original_secrets
     assert 'records_notices' in h.data
 
 

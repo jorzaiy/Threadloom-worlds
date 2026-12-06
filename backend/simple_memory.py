@@ -35,6 +35,7 @@ try:
         is_records_enabled,
         migrate_secrets_if_needed,
         render_secrets_view,
+        sync_state_secrets_to_records,
     )
 except ImportError:
     from .atomic_io import atomic_write_json, atomic_write_text
@@ -55,6 +56,7 @@ except ImportError:
         is_records_enabled,
         migrate_secrets_if_needed,
         render_secrets_view,
+        sync_state_secrets_to_records,
     )
 
 # 模块级会话锁获取函数（避免在顶层直接 import server 导致循环依赖）
@@ -989,6 +991,7 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                 logger.info("Discarding turn summary for turn %d (user manually edited it)", t_num)
                 return
             records_extraction = result.pop('_records_extraction', None)
+            prev_state_before_save = load_simple_state(session_id) if is_records_enabled() else {}
             upsert_turn_summary(session_id, result)
             # 只有在这一轮仍是最新一轮时才更新全局 state.json
             latest_turns = load_turn_summaries(session_id)
@@ -996,8 +999,25 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                 save_simple_state(session_id, result['state_after'])
             if is_records_enabled():
                 try:
-                    prev_state = load_simple_state(session_id)
-                    migrate_secrets_if_needed(session_id, prev_state.get('secrets', []))
+                    prev_turn_num = 0
+                    prev_turn_hash = ''
+                    for pt in reversed(latest_turns):
+                        if int(pt.get('turn', 0) or 0) < t_num:
+                            prev_turn_num = int(pt.get('turn', 0) or 0)
+                            prev_turn_hash = str(pt.get('reply_hash', '') or '')
+                            break
+                    migrate_secrets_if_needed(
+                        session_id,
+                        prev_state_before_save.get('secrets', []),
+                        turn=prev_turn_num,
+                        reply_hash=prev_turn_hash,
+                    )
+                    sync_state_secrets_to_records(
+                        session_id,
+                        (result.get('state_after') or {}).get('secrets', []),
+                        turn=t_num,
+                        reply_hash=result.get('reply_hash', ''),
+                    )
                     if isinstance(records_extraction, dict):
                         ingest_turn_extraction(
                             session_id,
