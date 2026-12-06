@@ -1078,9 +1078,6 @@ def ingest_turn_extraction(
                     continue
                 if not _is_actor_present(sp_raw, present_actors) or not _is_actor_present(li_raw, present_actors):
                     continue
-                t_conflict = find_higher_authority_conflict(t_content, t_about, 'inferred', facts, baseline_facts=b_facts)
-                if t_conflict:
-                    continue
                 sp_bel = _normalize_truth(item.get('speaker_believes', 'unknown'))
                 if sp_bel is False:
                     same_turn_lie_items.append((t_content, t_about))
@@ -1220,8 +1217,22 @@ def ingest_turn_extraction(
                         if opposite_reason:
                             break
 
-                is_lie = (not conflict) and ((speaker_believes is False) or bool(opposite_reason))
+                is_lie = (speaker_believes is False) or (not conflict and bool(opposite_reason))
                 if is_lie:
+                    if conflict:
+                        logger.warning(
+                            'Explicit lie also conflicts with higher-authority fact (turn=%d, reason=%s): %s vs %s',
+                            turn, c_reason, content, c_with,
+                        )
+                        r_store['notices'].append({
+                            'type': 'conflict_warning',
+                            'turn': turn,
+                            'turn_id': turn_id,
+                            'content': content,
+                            'conflict_with': c_with,
+                            'conflict_reason': c_reason,
+                            'message': f'转述“{content}”与高权威设定“{c_with}”存在冲突（{c_reason}）。',
+                        })
                     lie_reason = opposite_reason or 'speaker_believes=false'
                     lie_content = f'我对{listener}说了假话：{content}'
                     lie_rid = make_record_id(speaker, lie_content, 'witnessed', turn, salt=f'lie_{idx}')
@@ -1253,6 +1264,8 @@ def ingest_turn_extraction(
                         'told_by': speaker,
                         'lie_ref': lie_rid,
                         'lie_reason': lie_reason,
+                        'conflict_with': c_with,
+                        'conflict_reason': c_reason,
                         'source_refs': copy.deepcopy(source_refs),
                         'created_turn': turn,
                         'last_hit_turn': turn,

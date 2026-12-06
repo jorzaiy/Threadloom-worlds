@@ -362,14 +362,40 @@ def test_conflict_rule_regressions_non_negation_ordinals_routes_and_zai(tmp_path
         reply_hash='h1',
         baseline_facts=baseline,
     )
-    # 第一条因与基线冲突，只标记冲突而不触发说谎建模；第二条触发 speaker_knows_opposite
+    # 1. 第一条因与基线冲突且 speaker_believes 为 False 时，明确说谎不得被冲突取消；
+    #    第二条未冲突且与已知相反，触发 speaker_knows_opposite
+    assert stats['lies_modeled'] == 2
+    recs = mr.load_records(sid)
+    lie_recs = [r for r in recs if r['owner'] == '主角' and r['truth'] is False]
+    assert len(lie_recs) == 2
+    assert all(r['lie_reason'] for r in lie_recs)
+    conflict_told = next(r for r in recs if r['owner'] == '主角' and r['content'] == '古井井水没有毒')
+    assert conflict_told['conflict_with'] == '古井井水有毒'
+    assert conflict_told['truth'] is False
+    assert conflict_told['lie_ref']
+
+
+def test_explicit_lie_conflicting_with_card_still_models_lie_and_skips_same_fact(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, conflict_downgrade=False)
+    sid = 'm1_explicit_lie_card_conflict'
+    baseline = [{'id': 'fact_card_sq', 'content': '沈青会武功', 'about': ['沈青'], 'authority': 'card', 'source_refs': []}]
+    stats = mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['掌柜']},
+        parsed={
+            'facts': [{'content': '沈青不会武功', 'about': ['沈青']}],
+            'told': [{'speaker': '掌柜', 'listener': '主角', 'content': '沈青不会武功', 'about': ['沈青'], 'speaker_believes': False}],
+        },
+        reply_hash='h1',
+        baseline_facts=baseline,
+    )
     assert stats['lies_modeled'] == 1
     recs = mr.load_records(sid)
-    lie_rec = next(r for r in recs if r['owner'] == '主角' and r['truth'] is False)
-    assert lie_rec['lie_reason']
-    conflict_told = next(r for r in recs if r['content'] == '古井井水没有毒')
-    assert conflict_told['conflict_with'] == '古井井水有毒'
-    assert conflict_told['truth'] is not False
+    assert not any(r['content'] == '沈青不会武功' and r['knowledge_source'] == 'witnessed' and r['truth'] is True for r in recs)
+    listener_rec = next(r for r in recs if r['owner'] == '主角' and r['content'] == '沈青不会武功')
+    assert listener_rec['truth'] is False
+    assert listener_rec['lie_ref']
+    assert listener_rec['conflict_with'] == '沈青会武功'
 
 
 def test_facts_skip_same_turn_lie_and_false_belief_uses_told_tag(tmp_path, monkeypatch):
