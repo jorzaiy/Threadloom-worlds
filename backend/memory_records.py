@@ -60,10 +60,23 @@ AUTHORITY_RANK: dict[str, int] = {
 
 _PROTAGONIST_ALIASES = {'主角', '你', '玩家', 'protagonist'}
 
+_NON_NEGATION_WORDS: tuple[str, ...] = (
+    '非常', '无非', '除非', '莫非', '是非', '出没', '埋没',
+    '没想到', '没过多久', '没多久', '不由得', '不禁', '不得不',
+)
+
 _NEGATION_TOKENS: tuple[str, ...] = (
-    '不需要', '不用', '不必', '无需', '并不',
+    '不需要', '不用', '不必', '无需', '并不', '不知道', '不认识', '不在',
     '不是', '并非', '没有', '没', '从未', '不可能', '不会', '不能',
     '假的', '伪造', '不存在', '无毒', '未死', '无关', '非',
+)
+
+_NUM_EXCLUDE_PREFIXES: tuple[str, ...] = (
+    '一时', '一直', '一样', '一下', '一起', '万一', '十分',
+)
+
+_RANK_MARKERS: tuple[str, ...] = (
+    '由高到低', '由低到高', '等级', '品阶', '排序', '排名',
 )
 
 _ANTONYM_PAIRS: tuple[tuple[str, str], ...] = (
@@ -209,6 +222,7 @@ def _normalize_record(raw: dict) -> dict:
         'flagged_wrong': bool(raw.get('flagged_wrong', False)),
         'conflict_with': str(raw.get('conflict_with', '') or '').strip(),
         'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
+        'lie_reason': str(raw.get('lie_reason', '') or '').strip(),
         'origin': str(raw.get('origin', '') or '').strip(),
         'secret_group_id': str(raw.get('secret_group_id', '') or '').strip(),
         'secret_role': str(raw.get('secret_role', '') or '').strip(),
@@ -315,8 +329,15 @@ def append_notice(session_id: str, notice: dict) -> None:
 # 一致性裁决与冲突检测（纯规则，不额外调用模型）
 # ---------------------------------------------------------------------------
 
-def _strip_negations(text: str) -> str:
+def _mask_non_negations(text: str) -> str:
     cleaned = str(text or '')
+    for w in _NON_NEGATION_WORDS:
+        cleaned = cleaned.replace(w, '')
+    return cleaned
+
+
+def _strip_negations(text: str) -> str:
+    cleaned = _mask_non_negations(text)
     for tok in _NEGATION_TOKENS:
         cleaned = cleaned.replace(tok, '')
     return re.sub(r'[\s，。！？、；：“”"\'（）()]+', '', cleaned)
@@ -354,15 +375,16 @@ def _split_sentences(text: str) -> list[str]:
 
 
 def _negated_targets(text: str) -> list[tuple[str, str]]:
-    """提取否定词及其后紧邻的被否定片段（最多 10 字）。"""
+    """提取否定词及其后紧邻的被否定片段（先剔除非否定用法，最多 10 字）。"""
+    masked = _mask_non_negations(text)
     out: list[tuple[str, str]] = []
     for tok in _NEGATION_TOKENS:
         start = 0
         while True:
-            idx = text.find(tok, start)
+            idx = masked.find(tok, start)
             if idx < 0:
                 break
-            tail = re.split(r'[，。！？、；：“”"\'（）()\s]', text[idx + len(tok):], maxsplit=1)[0][:10]
+            tail = re.split(r'[，。！？、；：“”"\'（）()\s]', masked[idx + len(tok):], maxsplit=1)[0][:10]
             if tail:
                 out.append((tok, tail))
             start = idx + len(tok)
@@ -398,22 +420,29 @@ def _parse_num_token(tok: str) -> int | None:
 
 
 def _extract_num_nouns(text: str) -> dict[str, int]:
-    """提取文本中的「数量词 + 名词」映射（如 四大阵营 -> {'阵营': 4}）。"""
+    """提取文本中的「数量词 + 名词」映射，排除序数（第N）与固定副词搭配。"""
+    s = str(text or '')
     out: dict[str, int] = {}
-    for m in _NUM_NOUN_RE.finditer(str(text or '')):
+    for m in _NUM_NOUN_RE.finditer(s):
+        if m.start() > 0 and s[m.start() - 1] == '第':
+            continue
+        matched_span = m.group(0)
+        if any(matched_span.startswith(p) for p in _NUM_EXCLUDE_PREFIXES):
+            continue
         num = _parse_num_token(m.group(1))
         if num is None:
             continue
         noun = m.group(3)
-        # 若名词以常见动词/虚词结尾（如“阵营分”），截取核心前2-3字或保留原词
         if noun:
             out[noun] = num
     return out
 
 
 def _extract_arrow_sequences(text: str) -> list[list[str]]:
-    """提取文本中的「A→B→C」序列，若标明「由低到高」则反转为由高到低统一比较。"""
+    """仅当文本含排序/等级标记时，提取「A→B→C」序列并按方向归一化。"""
     s = str(text or '')
+    if not any(m in s for m in _RANK_MARKERS):
+        return []
     seqs: list[list[str]] = []
     reverse_dir = ('由低到高' in s) and ('由高到低' not in s)
     for m in _ARROW_SEQ_RE.finditer(s):
@@ -495,9 +524,9 @@ def detect_conflict_detail(text_a: str, text_b: str, about_a: list[str] | None =
         full_stem_b = _extract_cjk_bigrams(_strip_negations(b))
         if len(full_stem_a & full_stem_b) >= 2:
             for noun_a, val_a in nums_a.items():
-                for noun_b, val_b in nums_b.items():
-                    if val_a != val_b and (noun_a == noun_b or noun_a.startswith(noun_b) or noun_b.startswith(noun_a)):
-                        return f'数量词冲突({noun_a}: {val_a} vs {val_b})'
+                val_b = nums_b.get(noun_a)
+                if val_b is not None and val_a != val_b:
+                    return f'数量词冲突({noun_a}: {val_a} vs {val_b})'
 
     # 3. 逗号分句级否定/反义冲突
     clauses_a = [c.strip() for c in re.split(r'[，,；;]+', a) if len(c.strip()) >= 3] or [a]
@@ -1130,17 +1159,38 @@ def ingest_turn_extraction(
                 listener = canonical_owner(listener_raw)
                 speaker_believes = _normalize_truth(item.get('speaker_believes', 'unknown'))
 
-                # 检查说话者名下是否已有与之相反的 truth=True 记录
-                speaker_knows_opposite = any(
-                    r['owner'] == speaker
-                    and r['truth'] is True
-                    and not r.get('flagged_wrong')
-                    and is_conflicting_content(content, r['content'], about, r.get('about', []))
-                    for r in records
+                # 先检查是否与更高权威世界事实冲突；标记为冲突的事实不得触发说谎建模
+                conflict = find_higher_authority_conflict(
+                    content, about, 'inferred', facts, baseline_facts=b_facts,
                 )
+                c_with = conflict.get('content', '') if conflict else ''
+                c_reason = conflict.get('reason', '') if conflict else ''
 
-                is_lie = (speaker_believes is False) or speaker_knows_opposite
+                # 检查说话者名下是否已有与之相反的 truth=True 记录（about 交集非空 + 显式否定或反义词对）
+                opposite_reason = ''
+                if not conflict and about:
+                    about_set = set(about)
+                    clauses_new = [c.strip() for c in re.split(r'[，,；;]+', content) if len(c.strip()) >= 3] or [content]
+                    for r in records:
+                        if r['owner'] != speaker or r['truth'] is not True or r.get('flagged_wrong') or r.get('conflict_with'):
+                            continue
+                        if not (about_set & set(r.get('about', []))):
+                            continue
+                        clauses_old = [c.strip() for c in re.split(r'[，,；;]+', r['content']) if len(c.strip()) >= 3] or [r['content']]
+                        for ca in clauses_new:
+                            for cb in clauses_old:
+                                reason = _detect_clause_conflict(ca, cb)
+                                if reason:
+                                    opposite_reason = f'与己知事实({r["id"]})相反: {reason}'
+                                    break
+                            if opposite_reason:
+                                break
+                        if opposite_reason:
+                            break
+
+                is_lie = (not conflict) and ((speaker_believes is False) or bool(opposite_reason))
                 if is_lie:
+                    lie_reason = opposite_reason or 'speaker_believes=false'
                     lie_content = f'我对{listener}说了假话：{content}'
                     lie_rid = make_record_id(speaker, lie_content, 'witnessed', turn, salt=f'lie_{idx}')
                     _upsert_record(records, _normalize_record({
@@ -1153,6 +1203,7 @@ def ingest_turn_extraction(
                         'truth': True,
                         'told_by': '',
                         'lie_ref': '',
+                        'lie_reason': lie_reason,
                         'source_refs': copy.deepcopy(source_refs),
                         'created_turn': turn,
                         'last_hit_turn': turn,
@@ -1169,6 +1220,7 @@ def ingest_turn_extraction(
                         'truth': False,
                         'told_by': speaker,
                         'lie_ref': lie_rid,
+                        'lie_reason': lie_reason,
                         'source_refs': copy.deepcopy(source_refs),
                         'created_turn': turn,
                         'last_hit_turn': turn,
@@ -1178,12 +1230,6 @@ def ingest_turn_extraction(
                     stats['told_written'] += 1
                     continue
 
-                # 非刻意说谎，检查是否与更高权威世界事实冲突
-                conflict = find_higher_authority_conflict(
-                    content, about, 'inferred', facts, baseline_facts=b_facts,
-                )
-                c_with = conflict.get('content', '') if conflict else ''
-                c_reason = conflict.get('reason', '') if conflict else ''
                 if conflict:
                     logger.warning(
                         'Told record conflicts with higher-authority fact (turn=%d, downgrade=%s, reason=%s): %s vs %s',
@@ -1734,18 +1780,25 @@ def set_record_flag(
             conflict = find_higher_authority_conflict(
                 corr_text, target.get('about', []), 'player_correction', f_store['items'], baseline_facts=b_facts,
             )
+            downgrade_enabled = is_conflict_downgrade_enabled()
+            c_with = conflict.get('content', '') if conflict else ''
+            c_reason = conflict.get('reason', '') if conflict else ''
             if conflict and conflict.get('authority') == 'card':
                 notice = {
                     'type': 'correction_card_conflict',
                     'turn': 0,
                     'content': corr_text,
-                    'conflict_with': conflict.get('content', ''),
-                    'message': f'玩家更正“{corr_text}”与角色卡设定“{conflict.get("content", "")}”冲突，未自动写入。',
+                    'conflict_with': c_with,
+                    'conflict_reason': c_reason,
+                    'message': (
+                        f'玩家更正“{corr_text}”与角色卡设定“{c_with}”冲突（{c_reason}），'
+                        + ('未自动写入。' if downgrade_enabled else '已标记冲突并写入。')
+                    ),
                     'timestamp': int(time.time() * 1000),
                 }
                 r_store['notices'].append(notice)
                 r_store['notices'] = r_store['notices'][-50:]
-            else:
+            if not (conflict and conflict.get('authority') == 'card' and downgrade_enabled):
                 fid = make_fact_id('player_correction', corr_text, salt=rid)
                 created_fact = _upsert_world_fact(f_store['items'], _normalize_world_fact({
                     'id': fid,
@@ -1753,6 +1806,8 @@ def set_record_flag(
                     'about': list(target.get('about', [])),
                     'authority': 'player_correction',
                     'source_refs': [],
+                    'conflict_with': c_with,
+                    'conflict_reason': c_reason,
                 }))
                 save_world_facts_store(session_id, f_store)
 

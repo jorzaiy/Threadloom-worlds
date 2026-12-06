@@ -327,6 +327,51 @@ def test_real_baseline_20_contradiction_and_consistent_cases():
         assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is None, txt
 
 
+def test_conflict_rule_regressions_non_negation_ordinals_routes_and_zai(tmp_path, monkeypatch):
+    # 非否定词、序数、固定副词、路线箭头序列均不应误报
+    non_conflicts = [
+        ('非常紧张', '紧张'),
+        ('无非是想要', '想要'),
+        ('出没在后山', '在后山'),
+        ('没想到他知道密道', '知道密道'),
+        ('没过多久就离开', '离开'),
+        ('第一次进城', '第二次进城'),
+        ('一时语塞', '三时语塞'),
+        ('东厢房→西厢房→后院', '后院→东厢房→西厢房'),
+    ]
+    for a, b in non_conflicts:
+        assert mr.detect_conflict_detail(a, b) == '', f'Unexpected conflict: {a} vs {b}'
+
+    # 「在/不在」应触发冲突
+    assert mr.detect_conflict_detail('在客栈里等人', '不在客栈里等人') != ''
+
+    # 标记为冲突的事实不得触发说谎建模，且 speaker_knows_opposite 写入 lie_reason
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, conflict_downgrade=False)
+    sid = 'm1_lie_conflict_guard'
+    baseline = [{'id': 'fact_b1', 'content': '古井井水有毒', 'about': ['古井', '井水'], 'authority': 'lorebook', 'source_refs': []}]
+    stats = mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'facts': [{'content': '地窖里藏着黑箱子', 'about': ['地窖', '黑箱子']}],
+            'told': [
+                {'speaker': '林大夫', 'listener': '主角', 'content': '古井井水没有毒', 'about': ['古井', '井水'], 'speaker_believes': False},
+                {'speaker': '林大夫', 'listener': '主角', 'content': '地窖里没有黑箱子', 'about': ['地窖', '黑箱子'], 'speaker_believes': 'unknown'},
+            ],
+        },
+        reply_hash='h1',
+        baseline_facts=baseline,
+    )
+    # 第一条因与基线冲突，只标记冲突而不触发说谎建模；第二条触发 speaker_knows_opposite
+    assert stats['lies_modeled'] == 1
+    recs = mr.load_records(sid)
+    lie_rec = next(r for r in recs if r['owner'] == '主角' and r['truth'] is False)
+    assert lie_rec['lie_reason']
+    conflict_told = next(r for r in recs if r['content'] == '古井井水没有毒')
+    assert conflict_told['conflict_with'] == '古井井水有毒'
+    assert conflict_told['truth'] is not False
+
+
 def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_migrate'
