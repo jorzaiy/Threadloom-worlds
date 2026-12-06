@@ -88,3 +88,32 @@ def test_load_state_prefers_new_keys_and_falls_back_to_old_keys(tmp_path, monkey
     assert loaded_both['immediate_risks'] == ['新风险']
     assert loaded_both['goal'] == '新目标'
     assert loaded_both['immediate_goal'] == '新目标'
+
+
+def test_save_state_strips_alias_keys_and_preserves_legacy_onstage_npcs_write(tmp_path, monkeypatch):
+    session_id = 'p0_legacy_write_session'
+    _patch_session_dir(monkeypatch, tmp_path)
+    from runtime_store import save_state
+
+    # 1. 旧代码直接写 onstage_npcs / immediate_risks / immediate_goal
+    save_state(session_id, {
+        'onstage_npcs': ['张三'],
+        'immediate_risks': ['门外有埋伏'],
+        'immediate_goal': '逃离客栈',
+    })
+    raw_disk = json.loads((tmp_path / session_id / 'memory' / 'state.json').read_text(encoding='utf-8'))
+    assert 'onstage_npcs' not in raw_disk
+    assert 'immediate_risks' not in raw_disk
+    assert 'immediate_goal' not in raw_disk
+    assert raw_disk['onstage'] == ['张三']
+
+    loaded = load_state(session_id)
+    assert loaded['onstage'] == ['张三']
+    assert loaded['onstage_npcs'] == ['张三']
+
+    # 2. 旧代码先 load_state 再改写 onstage_npcs 后 save_state，load_state 仍能读到新值
+    loaded['onstage_npcs'] = ['李四']
+    save_state(session_id, loaded)
+    reloaded = load_state(session_id)
+    assert reloaded['onstage'] == ['李四']
+    assert reloaded['onstage_npcs'] == ['李四']

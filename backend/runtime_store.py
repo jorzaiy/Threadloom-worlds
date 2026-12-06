@@ -729,7 +729,34 @@ def save_context(session_id: str, context: dict) -> None:
 
 def save_state(session_id: str, state: dict) -> None:
     path = session_paths(session_id)['state']
-    _atomic_write_json(path, state)
+    clean = dict(state or {})
+    existing = _load_json(path, {}) if path.exists() else {}
+
+    def _resolve_pair(new_k: str, old_k: str, default_val):
+        has_new = new_k in clean and clean.get(new_k) is not None
+        has_old = old_k in clean and clean.get(old_k) is not None
+        if has_new and has_old:
+            if clean[new_k] != clean[old_k]:
+                prev_new = existing.get(new_k) if existing.get(new_k) is not None else existing.get(old_k)
+                if clean[new_k] == prev_new:
+                    val = clean[old_k]
+                else:
+                    val = clean[new_k]
+            else:
+                val = clean[new_k]
+        elif has_new:
+            val = clean[new_k]
+        elif has_old:
+            val = clean[old_k]
+        else:
+            val = default_val
+        clean[new_k] = val
+        clean.pop(old_k, None)
+
+    _resolve_pair('onstage', 'onstage_npcs', [])
+    _resolve_pair('risks', 'immediate_risks', [])
+    _resolve_pair('goal', 'immediate_goal', '待确认')
+    _atomic_write_json(path, clean)
 
 
 def trace_path(session_id: str, turn_id: str) -> Path:
