@@ -549,10 +549,44 @@ def save_history(session_id: str, items: list[dict]) -> None:
         invalidate_history_cache(session_id)
 
 
+def normalize_loaded_state(state: dict) -> dict:
+    """统一映射 V3 新键（onstage/risks/goal）与旧键（onstage_npcs/immediate_risks/immediate_goal）。
+
+    新键优先，旧键兜底；同时保留两组键供上下游读取，避免在每个调用点重复兼容。
+    """
+    if not isinstance(state, dict):
+        return {}
+    out = dict(state)
+    onstage = out.get('onstage')
+    if onstage is None:
+        onstage = out.get('onstage_npcs', [])
+    onstage_list = list(onstage) if isinstance(onstage, list) else []
+    out['onstage'] = onstage_list
+    out['onstage_npcs'] = list(onstage_list)
+
+    risks = out.get('risks')
+    if risks is None:
+        risks = out.get('immediate_risks', [])
+    risks_list = list(risks) if isinstance(risks, list) else []
+    out['risks'] = risks_list
+    out['immediate_risks'] = list(risks_list)
+
+    goal = out.get('goal')
+    if not goal:
+        goal = out.get('immediate_goal') or '待确认'
+    out['goal'] = goal
+    out['immediate_goal'] = goal
+
+    if 'carryover_clues' not in out or not isinstance(out.get('carryover_clues'), list):
+        out['carryover_clues'] = []
+
+    return out
+
+
 def load_state(session_id: str) -> dict:
     path = session_paths(session_id)['state']
     if not path.exists():
-        return {
+        return normalize_loaded_state({
             'time': '待确认',
             'location': '待确认',
             'main_event': '待确认',
@@ -581,8 +615,9 @@ def load_state(session_id: str) -> dict:
                 'archive_after_quiet_turns': 12,
             },
             'knowledge_records': [],
-        }
-    return _load_json(path, {})
+        })
+    loaded = _load_json(path, {})
+    return normalize_loaded_state(loaded)
 
 
 def load_continuity_hints(session_id: str) -> list:
