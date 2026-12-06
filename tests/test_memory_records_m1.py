@@ -398,6 +398,48 @@ def test_explicit_lie_conflicting_with_card_still_models_lie_and_skips_same_fact
     assert listener_rec['conflict_with'] == '沈青会武功'
 
 
+def test_secret_sync_5_turns_preserves_count_flagged_and_rollback(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_secret_5_turns'
+    secrets = [{
+        'content': '密室钥匙藏在灯座下',
+        'owner': '掌柜',
+        'knowers': ['小六子'],
+        'misbelief': {'主角': '以为钥匙丢了'},
+        'suspects': {},
+    }]
+    for t in range(1, 6):
+        mr.sync_state_secrets_to_records(sid, secrets, turn=t, reply_hash=f'h{t}')
+
+    recs = mr.load_records(sid)
+    facts = mr.load_world_facts(sid)
+    assert len(recs) == 3  # 掌柜(owner), 小六子(knower), 主角(misbelief)
+    assert len(facts) == 1
+    assert [ref['turn_id'] for ref in recs[0]['source_refs']] == [f'turn-{t:04d}' for t in range(1, 6)]
+    assert [ref['turn_id'] for ref in facts[0]['source_refs']] == [f'turn-{t:04d}' for t in range(1, 6)]
+
+    # 标错主角那条后再同步第 6 轮：仍是标错、不被召回
+    pc_rec = next(r for r in recs if r['owner'] == '主角')
+    mr.set_record_flag(sid, pc_rec['id'], flagged_wrong=True)
+    mr.sync_state_secrets_to_records(sid, secrets, turn=6, reply_hash='h6')
+    recs_6 = mr.load_records(sid)
+    assert len(recs_6) == 3
+    pc_after = next(r for r in recs_6 if r['id'] == pc_rec['id'])
+    assert pc_after['flagged_wrong'] is True
+    assert len(pc_after['source_refs']) == 6
+
+    recall_res = mr.recall_memory_for_turn(
+        sid, query='钥匙', state={'onstage': ['掌柜'], 'location': '客栈'}, current_turn=7, baseline_facts=[],
+    )
+    assert pc_rec['id'] not in [it['id'] for it in recall_res['injected_items']]
+
+    # 回滚第 6 轮：只摘掉 turn-0006 引用，不删除记录
+    mr.cleanup_records_from_turn(sid, 6)
+    recs_after_rb = mr.load_records(sid)
+    assert len(recs_after_rb) == 3
+    assert [ref['turn_id'] for ref in recs_after_rb[0]['source_refs']] == [f'turn-{t:04d}' for t in range(1, 6)]
+
+
 def test_facts_skip_same_turn_lie_and_false_belief_uses_told_tag(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_lie_fact_skip'

@@ -659,6 +659,25 @@ def find_higher_authority_conflict(
 # state.secrets 一次性迁移 & 只读视图渲染
 # ---------------------------------------------------------------------------
 
+def make_secret_record_id(owner: str, content: str, group_id: str, role: str) -> str:
+    return 'rec_' + _short_hash(f'{owner}|{content}|{group_id}|{role}')
+
+
+def _append_source_refs_by_turn(target: dict, new_refs: list[dict]) -> bool:
+    """按 turn_id 去重追加 source_refs，返回是否有新增。"""
+    if not new_refs:
+        return False
+    existing_turns = {str(r.get('turn_id', '') or '') for r in (target.get('source_refs') or [])}
+    added = False
+    for ref in new_refs:
+        tid = str(ref.get('turn_id', '') or '')
+        if tid and tid not in existing_turns:
+            target.setdefault('source_refs', []).append(copy.deepcopy(ref))
+            existing_turns.add(tid)
+            added = True
+    return added
+
+
 def _sync_secrets_items(
     session_id: str,
     secrets: list[dict],
@@ -667,7 +686,7 @@ def _sync_secrets_items(
     reply_hash: str = '',
     mark_migrated: bool = False,
 ) -> bool:
-    """内部辅助：将 secrets 列表拆分/增量同步到 records + world_facts（按 content 去重）。"""
+    """内部辅助：将 secrets 列表拆分/增量同步到 records + world_facts（按 turn_id 追加引用，不新建）。"""
     valid_secrets = [s for s in (secrets or []) if isinstance(s, dict) and str(s.get('content', '') or '').strip()]
     if not valid_secrets:
         return False
@@ -681,8 +700,8 @@ def _sync_secrets_items(
     with _RECORDS_LOCK:
         r_store = load_records_store(session_id)
         f_store = load_world_facts_store(session_id)
-        existing_rec_ids = {r['id'] for r in r_store['items']}
-        existing_fact_ids = {f['id'] for f in f_store['items']}
+        rec_by_id = {r['id']: r for r in r_store['items']}
+        fact_by_id = {f['id']: f for f in f_store['items']}
         existing_secret_contents = {
             r['content']: r['secret_group_id']
             for r in r_store['items']
@@ -690,77 +709,89 @@ def _sync_secrets_items(
         }
         changed = False
 
-        for idx, sec in enumerate(valid_secrets):
+        def _upsert_secret_rec(rec_payload: dict) -> None:
+            nonlocal changed
+            rid = rec_payload['id']
+            existing = rec_by_id.get(rid)
+            if existing is not None:
+                if _append_source_refs_by_turn(existing, source_refs):
+                    changed = True
+                return
+            norm = _normalize_record(rec_payload)
+            r_store['items'].append(norm)
+            rec_by_id[rid] = norm
+            changed = True
+
+        for sec in valid_secrets:
             content = str(sec.get('content', '') or '').strip()
             owner = canonical_owner(str(sec.get('owner', '') or '').strip())
             about = [owner] if owner else []
             group_id = existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
 
-            # 真相本身 -> world_facts
+            # 真相本身 -> world_facts（已存在则按 turn_id 追加 ref）
             fid = make_fact_id('inferred', content, salt=group_id)
-            if fid not in existing_fact_ids:
-                f_store['items'].append(_normalize_world_fact({
+            existing_fact = fact_by_id.get(fid)
+            if existing_fact is not None:
+                if _append_source_refs_by_turn(existing_fact, source_refs):
+                    changed = True
+            else:
+                norm_fact = _normalize_world_fact({
                     'id': fid,
                     'content': content,
                     'about': about,
                     'authority': 'inferred',
                     'source_refs': copy.deepcopy(source_refs),
-                }))
-                existing_fact_ids.add(fid)
+                })
+                f_store['items'].append(norm_fact)
+                fact_by_id[fid] = norm_fact
                 changed = True
 
             # owner -> secret_role='owner'
             if owner:
-                rid = make_record_id(owner, content, 'witnessed', int(turn or 0), salt=f'{group_id}_owner')
-                if rid not in existing_rec_ids:
-                    r_store['items'].append(_normalize_record({
-                        'id': rid,
-                        'owner': owner,
-                        'about': about,
-                        'content': content,
-                        'knowledge_source': 'witnessed',
-                        'certainty': 0.95,
-                        'truth': True,
-                        'told_by': '',
-                        'lie_ref': '',
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': int(turn or 0),
-                        'last_hit_turn': int(turn or 0),
-                        'importance': 0.7,
-                        'origin': 'secret',
-                        'secret_group_id': group_id,
-                        'secret_role': 'owner',
-                    }))
-                    existing_rec_ids.add(rid)
-                    changed = True
+                rid = make_secret_record_id(owner, content, group_id, 'owner')
+                _upsert_secret_rec({
+                    'id': rid,
+                    'owner': owner,
+                    'about': about,
+                    'content': content,
+                    'knowledge_source': 'witnessed',
+                    'certainty': 0.95,
+                    'truth': True,
+                    'told_by': '',
+                    'lie_ref': '',
+                    'source_refs': copy.deepcopy(source_refs),
+                    'created_turn': int(turn or 0),
+                    'last_hit_turn': int(turn or 0),
+                    'importance': 0.7,
+                    'origin': 'secret',
+                    'secret_group_id': group_id,
+                    'secret_role': 'owner',
+                })
 
             # knowers（不含 owner）-> secret_role='knower'
             for k in (sec.get('knowers') or []):
                 ck = canonical_owner(str(k or '').strip())
                 if not ck or ck == owner:
                     continue
-                rid = make_record_id(ck, content, 'told', int(turn or 0), salt=f'{group_id}_knower')
-                if rid not in existing_rec_ids:
-                    r_store['items'].append(_normalize_record({
-                        'id': rid,
-                        'owner': ck,
-                        'about': about,
-                        'content': content,
-                        'knowledge_source': 'told',
-                        'certainty': 0.80,
-                        'truth': True,
-                        'told_by': owner,
-                        'lie_ref': '',
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': int(turn or 0),
-                        'last_hit_turn': int(turn or 0),
-                        'importance': 0.7,
-                        'origin': 'secret',
-                        'secret_group_id': group_id,
-                        'secret_role': 'knower',
-                    }))
-                    existing_rec_ids.add(rid)
-                    changed = True
+                rid = make_secret_record_id(ck, content, group_id, 'knower')
+                _upsert_secret_rec({
+                    'id': rid,
+                    'owner': ck,
+                    'about': about,
+                    'content': content,
+                    'knowledge_source': 'told',
+                    'certainty': 0.80,
+                    'truth': True,
+                    'told_by': owner,
+                    'lie_ref': '',
+                    'source_refs': copy.deepcopy(source_refs),
+                    'created_turn': int(turn or 0),
+                    'last_hit_turn': int(turn or 0),
+                    'importance': 0.7,
+                    'origin': 'secret',
+                    'secret_group_id': group_id,
+                    'secret_role': 'knower',
+                })
 
             # misbelief -> secret_role='misbelief'
             misbelief = sec.get('misbelief') if isinstance(sec.get('misbelief'), dict) else {}
@@ -769,26 +800,23 @@ def _sync_secrets_items(
                 mc = str(mis_content or '').strip()
                 if not person or not mc:
                     continue
-                rid = make_record_id(person, mc, 'false_belief', int(turn or 0), salt=f'{group_id}_mis')
-                if rid not in existing_rec_ids:
-                    r_store['items'].append(_normalize_record({
-                        'id': rid,
-                        'owner': person,
-                        'about': about,
-                        'content': mc,
-                        'knowledge_source': 'false_belief',
-                        'certainty': 0.70,
-                        'truth': False,
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': int(turn or 0),
-                        'last_hit_turn': int(turn or 0),
-                        'importance': 0.6,
-                        'origin': 'secret',
-                        'secret_group_id': group_id,
-                        'secret_role': 'misbelief',
-                    }))
-                    existing_rec_ids.add(rid)
-                    changed = True
+                rid = make_secret_record_id(person, mc, group_id, 'misbelief')
+                _upsert_secret_rec({
+                    'id': rid,
+                    'owner': person,
+                    'about': about,
+                    'content': mc,
+                    'knowledge_source': 'false_belief',
+                    'certainty': 0.70,
+                    'truth': False,
+                    'source_refs': copy.deepcopy(source_refs),
+                    'created_turn': int(turn or 0),
+                    'last_hit_turn': int(turn or 0),
+                    'importance': 0.6,
+                    'origin': 'secret',
+                    'secret_group_id': group_id,
+                    'secret_role': 'misbelief',
+                })
 
             # suspects -> secret_role='suspect'
             suspects = sec.get('suspects') if isinstance(sec.get('suspects'), dict) else {}
@@ -797,26 +825,23 @@ def _sync_secrets_items(
                 sc = str(sus_content or '').strip()
                 if not person or not sc:
                     continue
-                rid = make_record_id(person, sc, 'inferred', int(turn or 0), salt=f'{group_id}_sus')
-                if rid not in existing_rec_ids:
-                    r_store['items'].append(_normalize_record({
-                        'id': rid,
-                        'owner': person,
-                        'about': about,
-                        'content': sc,
-                        'knowledge_source': 'inferred',
-                        'certainty': 0.40,
-                        'truth': 'unknown',
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': int(turn or 0),
-                        'last_hit_turn': int(turn or 0),
-                        'importance': 0.5,
-                        'origin': 'secret',
-                        'secret_group_id': group_id,
-                        'secret_role': 'suspect',
-                    }))
-                    existing_rec_ids.add(rid)
-                    changed = True
+                rid = make_secret_record_id(person, sc, group_id, 'suspect')
+                _upsert_secret_rec({
+                    'id': rid,
+                    'owner': person,
+                    'about': about,
+                    'content': sc,
+                    'knowledge_source': 'inferred',
+                    'certainty': 0.40,
+                    'truth': 'unknown',
+                    'source_refs': copy.deepcopy(source_refs),
+                    'created_turn': int(turn or 0),
+                    'last_hit_turn': int(turn or 0),
+                    'importance': 0.5,
+                    'origin': 'secret',
+                    'secret_group_id': group_id,
+                    'secret_role': 'suspect',
+                })
 
         if mark_migrated and not r_store.get('migrated_secrets'):
             r_store['migrated_secrets'] = True
