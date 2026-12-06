@@ -45,10 +45,6 @@
      - misbelief：记录被误导/蒙在鼓里的人，以及其误以为的内容，如 {"掌柜": "以为活物仍封在阵中"}。
      - suspects：记录察觉到端倪但未知全貌的人及察觉线索，如 {"青衫年轻人": "察觉隔壁有人动过阵"}。
      - 若秘密已彻底公开或失去意义，从列表中移除。
-7. 结构化记忆抽取（供代码校验落盘）：
-   - facts：本轮新确立的客观事实数组，每项 {"content": "事实描述", "about": ["涉及人/物/地点"]}；无则 []。
-   - told：本轮对话中明确发生的信息告知，每项 {"speaker": "说话者", "listener": "听者", "content": "告知内容", "speaker_believes": true/false/"unknown"}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。
-   - corrections：玩家本轮明确纠正的设定（如“【设定】玩家纠正：...”），每项 {"content": "纠正内容", "about": ["涉及实体"]}；无则 []。
 
 # Output Format
 必须直接输出合法的 JSON 对象，不包含任何 Markdown 代码块标签或其他额外解释：
@@ -76,14 +72,5 @@
         "suspects": {"怀疑人": "察觉线索"}
       }
     ]
-  },
-  "facts": [
-    {"content": "本轮新确立的事实", "about": ["相关实体"]}
-  ],
-  "told": [
-    {"speaker": "说话者", "listener": "听者", "content": "告知内容", "speaker_believes": true}
-  ],
-  "corrections": [
-    {"content": "玩家明确纠正的设定", "about": ["相关实体"]}
-  ]
+  }
 }

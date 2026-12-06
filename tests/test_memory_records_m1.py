@@ -62,6 +62,46 @@ def test_records_disabled_matches_main_behavior(tmp_path, monkeypatch):
     assert not mr.world_facts_path(sid).exists()
 
 
+def test_turn_summary_user_prompt_byte_identical_when_disabled(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=False)
+    sid = 'm1_prompt_identical'
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我推门进屋'},
+        {'role': 'assistant', 'content': '屋内点着一盏油灯。', 'completion_status': 'complete'},
+    ])
+    captured = []
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+
+    def fake_call(cfg, sys_p, usr_p):
+        captured.append(usr_p)
+        return json.dumps({
+            'summary': '主角进屋。',
+            'state': {'time': '夜', 'location': '屋内', 'onstage': [], 'goal': '休息', 'risks': [], 'items': [], 'secrets': []},
+        }, ensure_ascii=False), {}
+
+    monkeypatch.setattr('simple_memory.call_model', fake_call)
+    sm.generate_turn_summary(sid, 1)
+
+    expected = sm.fill_prompt_template(
+        sm._load_prompt_template('turn-summary.md'),
+        character_core_brief='请维持主角身份与世界观设定一致',
+        recent_turn_summaries='暂无前序小结',
+        big_summary_profiles='暂无大总结档案',
+        previous_state=json.dumps(sm.load_simple_state(sid), ensure_ascii=False, indent=2),
+        user_input='我推门进屋',
+        narrator_reply='屋内点着一盏油灯。',
+    )
+    assert captured[0] == expected
+    assert '结构化记忆抽取' not in captured[0]
+
+    # 开启后应注入第 7 节抽取指令
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': True}})
+    sm.generate_turn_summary(sid, 1)
+    assert '结构化记忆抽取' in captured[1]
+    assert '"facts"' in captured[1]
+
+
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_onstage'
