@@ -1289,12 +1289,18 @@ def build_runtime_context(session_id: str, user_text: str = '') -> dict:
     total_prompt_chars = None
     recall_max_chars = int(memory_cfg.get('recall_max_chars', 4000) or 4000)
     if is_records_enabled():
+        fixed_text = '\n'.join([
+            str(lorebook_foundation.get('text', '') or ''),
+            str(lorebook_text or ''),
+            json.dumps(character_core, ensure_ascii=False),
+        ])
         recall_res = recall_memory_for_turn(
             session_id,
             query=user_text,
             state=state_json,
-            current_turn=max(1, current_pair_count),
+            current_turn=current_pair_count + 1,
             max_chars=recall_max_chars,
+            fixed_layer_text=fixed_text,
         )
         memory_context['recall_memory_block'] = recall_res.get('recall_block', '')
         memory_context['injection_trace'] = recall_res.get('injection_trace', [])

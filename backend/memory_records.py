@@ -1501,6 +1501,7 @@ def recall_memory_for_turn(
     current_turn: int = 1,
     max_chars: int = 4000,
     baseline_facts: list[dict] | None = None,
+    fixed_layer_text: str = '',
 ) -> dict:
     """对 records 与 world_facts 进行候选过滤、三车道 RRF + 结构打分、去重与配额截断。"""
     records = load_records(session_id)
@@ -1548,10 +1549,15 @@ def recall_memory_for_turn(
             continue
         candidates.append({'kind': 'record', 'item': rec, 'owner': owner})
 
-    # 2. 过滤 world_facts 候选池（not_known 只计数，不逐条写入 trace）
+    # 2. 过滤 world_facts 候选池（已在固定层的 card/lorebook 句子不进候选；not_known 只计数）
     not_known_count = 0
+    fixed_norm = _fr_norm(fixed_layer_text) if fixed_layer_text else ''
     for fact in all_world_facts:
         auth = fact.get('authority', 'inferred')
+        if auth in {'card', 'lorebook'} and fixed_norm:
+            fact_norm = _fr_norm(fact['content'])
+            if fact_norm and fact_norm in fixed_norm:
+                continue
         about_set = set(fact.get('about', []))
         is_pc_known = (auth == 'player_correction') or (fact['content'] in pc_known_contents)
         is_relevant_canon = (auth in {'card', 'lorebook'}) and (
@@ -1596,7 +1602,11 @@ def recall_memory_for_turn(
     synth_facts: list[dict] = []
     for idx, c in enumerate(candidates):
         it = c['item']
-        turn_num = int(it.get('created_turn', 0) or 0) if c['kind'] == 'record' else int(current_turn or 1)
+        if c['kind'] == 'record':
+            turn_num = int(it.get('created_turn', 0) or 0)
+        else:
+            ref_turns = [_ref_turn_number(r) or 0 for r in (it.get('source_refs') or [])]
+            turn_num = max(ref_turns) if ref_turns else 0
         synth_facts.append({
             'id': idx,
             'turn': turn_num,

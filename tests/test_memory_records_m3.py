@@ -186,3 +186,37 @@ def test_pinned_over_quota_writes_quota_pinned_and_sequential_budget_truncation(
     assert '【召回记忆】' not in sys_prompt
     assert inj_trace[0]['injected'] is False
     assert inj_trace[0]['drop_reason'] == 'quota_total_budget'
+
+
+def test_world_fact_recency_uses_source_refs_and_skips_fixed_layer(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm3_fact_recency_fixed'
+
+    baseline = [
+        {'id': 'fact_fixed', 'content': '青石镇药铺由林大夫坐诊', 'about': ['林大夫'], 'authority': 'lorebook', 'source_refs': []},
+        {'id': 'fact_unfixed', 'content': '古井位于青石镇东头', 'about': ['林大夫', '古井'], 'authority': 'lorebook', 'source_refs': []},
+    ]
+    mr.save_world_facts_store(sid, {
+        'version': 1,
+        'items': [
+            {'id': 'fact_old', 'content': '林大夫去年冬天去过省城', 'about': ['林大夫'], 'authority': 'player_correction', 'source_refs': [{'turn_id': 'turn-0001', 'role': 'analysis', 'hash': 'h1'}]},
+            {'id': 'fact_recent', 'content': '林大夫刚刚锁上了药柜', 'about': ['林大夫'], 'authority': 'player_correction', 'source_refs': [{'turn_id': 'turn-0010', 'role': 'analysis', 'hash': 'h10'}]},
+        ],
+    })
+
+    res = mr.recall_memory_for_turn(
+        sid,
+        query='林大夫',
+        state={'onstage': ['林大夫'], 'location': '青石镇'},
+        current_turn=11,
+        max_chars=4000,
+        baseline_facts=baseline,
+        fixed_layer_text='【世界书基础规则】青石镇药铺由林大夫坐诊。',
+    )
+    injected_ids = [it['id'] for it in res['injected_items']]
+    assert 'fact_fixed' not in injected_ids  # 已在固定层，不进召回候选
+    assert 'fact_unfixed' in injected_ids
+    # 基线事实 turn=0 不应命中近窗，而 turn-0010 应命中 recency 车道
+    trace_by_id = {t['id']: t for t in res['injection_trace']}
+    assert 'recency' not in ' '.join(trace_by_id['fact_unfixed']['reasons'])
+    assert 'recency' in ' '.join(trace_by_id['fact_recent']['reasons'])
