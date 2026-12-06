@@ -19,39 +19,59 @@
 {"session": "九幽大陆-20260803-c701f6", "kind": "paraphrase", "query": "石板底下刻的东西指向哪里", "gold_turns": [36, 38], "why": "定位阵纹/四块石板指向崖顶，跨两轮"}
 {"session": "九幽大陆-20260803-c701f6", "kind": "paraphrase", "query": "崖顶上有什么挡着", "gold_turns": [38], "why": "挡着 vs 荆条 + 灵力屏障"}
 {"session": "九幽大陆-20260803-c701f6", "kind": "paraphrase", "query": "那藤条上黏糊糊的东西", "gold_turns": [37], "why": "黏糊糊 vs 黏液，藤条是共有词"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "卖纸钱的老周为什么停摊了", "gold_turns": [3], "why": "老周/停摊原词，答案埋在老妇人那段城北异状里"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "黑衣散修左手的爪痕", "gold_turns": [7], "why": "爪痕发黑几乎逐字"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "回春符和灵盾符是哪轮画的", "gold_turns": [13], "why": "三种符名原词，只出现一次"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "山药排骨汤是在哪买的", "gold_turns": [23], "why": "汤铺原词；答案在一条很长的返程观察里，考察长度归一化"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "女修要一块中品灵石换什么", "gold_turns": [15], "why": "中品灵石原词，交易那轮"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮提到的天枢阵", "gold_turns": [24], "why": "天枢阵原词，全局只出现一次"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "用灵力丝线往北探到了什么", "gold_turns": [10], "why": "灵力丝线原词，答案是地气/树根/铁锈味"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮为什么让我别带剑", "gold_turns": [20], "why": "别带剑原词"}
-{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮讲的禁林经历和警告", "gold_turns": [19], "why": "实体名在 query 里且原词命中，考察实体车道不压掉词法头部"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "跑堂的伙计偷偷嘟囔被我逮住那次", "gold_turns": [5], "why": "伙计/嘟囔/逮住 vs 店小二/自言自语/潜入质问，近零重叠"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "穿黑衣裳那修士手上有什么印记", "gold_turns": [7], "why": "印记 vs 爪痕"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "城北那片林子外头哪些铺子不做买卖了", "gold_turns": [3], "why": "铺子不做买卖 vs 棺材铺关闭/老周停摊"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "我贴上去的符纸怎么被吃掉了灵气", "gold_turns": [23], "why": "吃掉 vs 吞噬、符纸 vs 废符"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "拿一块石头换消息的那个女子", "gold_turns": [15], "why": "石头 vs 中品灵石、女子 vs 女修"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "住的地方能望见那片林子的树梢", "gold_turns": [4], "why": "住的地方 vs 客栈、树梢 vs 树冠"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "最近有几伙人进过那片林子", "gold_turns": [8], "why": "几伙人 vs 多拨修士"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "推演的时候哪里说不通", "gold_turns": [12], "why": "说不通 vs 时间顺序上的矛盾"}
-{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "给柳絮端过去的那碗吃食", "gold_turns": [23, 24], "why": "碗吃食 vs 山药排骨汤，送汤跨两轮"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "根骨蛹是什么东西", "gold_turns": [300], "why": "根骨蛹原词，全局只出现一次"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "七枚中品灵石是怎么算的", "gold_turns": [297], "why": "七枚中品灵石原词（定金加余款上限）"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "活物搁在灰玉片上纹路怎么样", "gold_turns": [290], "why": "灰玉片/纹路亮灭近逐字"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "钱师傅追问我从哪挖的", "gold_turns": [290], "why": "从哪挖的原词"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "万宝楼的人事归谁管", "gold_turns": [300], "why": "人事原词，答案是赵管事；t300 有四条事实"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "面摊摊主说谁打探过我", "gold_turns": [305], "why": "面摊摊主/打探原词，答案是灰布衫年轻后生"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "石根去杂务屋找谁办入职", "gold_turns": [301], "why": "杂务屋原词，答案是姓孙的"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "蒸笼铺买的牛肉包子", "gold_turns": [281], "why": "蒸笼铺/牛肉包子原词"}
-{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "灵貂抱着玩具睡觉", "gold_turns": [278], "why": "逐字；但 20 条同文种子观察也含灵貂，考察重复干扰下的头部精度"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "那条虫子的正经名字叫什么", "gold_turns": [300], "why": "虫子 vs 活物/根骨蛹，零重叠"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "楼里最多肯出多少", "gold_turns": [297], "why": "最多肯出多少 vs 七枚中品灵石是上限"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "我要多少才肯把东西留下", "gold_turns": [299], "why": "一百枚中品灵石那轮；与 t297 的上限是两回事，考察不要混"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "那东西是残的还是整的", "gold_turns": [292], "why": "残/整 vs 碎片且不完整，零重叠"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "谁负责招人", "gold_turns": [300], "why": "招人 vs 人事，答案是赵管事"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "东市有人在打听我", "gold_turns": [305], "why": "打听 vs 打探"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "早上吃了什么", "gold_turns": [281], "why": "早上 vs 早饭；只认吃到的那轮（牛肉包子），t280 只是安排"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "小家伙抱着那个圆东西睡了", "gold_turns": [278], "why": "小家伙 vs 灵貂、圆东西 vs 圆球；同时压 20 条重复种子观察"}
-{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "老师傅不肯直接帮我卖，让我去见谁", "gold_turns": [292], "why": "老师傅 vs 钱师傅，见更懂的人即当家"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "卖纸钱的老周为什么停摊了", "gold_turns": [3], "why": "老周/停摊原词，答案埋在老妇人那段城北异状里", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "黑衣散修左手的爪痕", "gold_turns": [7], "why": "爪痕发黑几乎逐字", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "回春符和灵盾符是哪轮画的", "gold_turns": [13], "why": "三种符名原词，只出现一次", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "山药排骨汤是在哪买的", "gold_turns": [23], "why": "汤铺原词；答案在一条很长的返程观察里，考察长度归一化", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "女修要一块中品灵石换什么", "gold_turns": [15], "why": "中品灵石原词，交易那轮", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮提到的天枢阵", "gold_turns": [24], "why": "天枢阵原词，全局只出现一次", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "用灵力丝线往北探到了什么", "gold_turns": [10], "why": "灵力丝线原词，答案是地气/树根/铁锈味", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮为什么让我别带剑", "gold_turns": [20], "why": "别带剑原词", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "verbatim", "query": "柳絮讲的禁林经历和警告", "gold_turns": [19], "why": "实体名在 query 里且原词命中，考察实体车道不压掉词法头部", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "跑堂的伙计偷偷嘟囔被我逮住那次", "gold_turns": [5], "why": "伙计/嘟囔/逮住 vs 店小二/自言自语/潜入质问，近零重叠", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "穿黑衣裳那修士手上有什么印记", "gold_turns": [7], "why": "印记 vs 爪痕", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "城北那片林子外头哪些铺子不做买卖了", "gold_turns": [3], "why": "铺子不做买卖 vs 棺材铺关闭/老周停摊", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "我贴上去的符纸怎么被吃掉了灵气", "gold_turns": [23], "why": "吃掉 vs 吞噬、符纸 vs 废符", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "拿一块石头换消息的那个女子", "gold_turns": [15], "why": "石头 vs 中品灵石、女子 vs 女修", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "住的地方能望见那片林子的树梢", "gold_turns": [4], "why": "住的地方 vs 客栈、树梢 vs 树冠", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "最近有几伙人进过那片林子", "gold_turns": [8], "why": "几伙人 vs 多拨修士", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "推演的时候哪里说不通", "gold_turns": [12], "why": "说不通 vs 时间顺序上的矛盾", "status": "missing_session"}
+{"session": "九幽大陆-20260619-c88796", "kind": "paraphrase", "query": "给柳絮端过去的那碗吃食", "gold_turns": [23, 24], "why": "碗吃食 vs 山药排骨汤，送汤跨两轮", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "根骨蛹是什么东西", "gold_turns": [300], "why": "根骨蛹原词，全局只出现一次", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "七枚中品灵石是怎么算的", "gold_turns": [297], "why": "七枚中品灵石原词（定金加余款上限）", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "活物搁在灰玉片上纹路怎么样", "gold_turns": [290], "why": "灰玉片/纹路亮灭近逐字", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "钱师傅追问我从哪挖的", "gold_turns": [290], "why": "从哪挖的原词", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "万宝楼的人事归谁管", "gold_turns": [300], "why": "人事原词，答案是赵管事；t300 有四条事实", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "面摊摊主说谁打探过我", "gold_turns": [305], "why": "面摊摊主/打探原词，答案是灰布衫年轻后生", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "石根去杂务屋找谁办入职", "gold_turns": [301], "why": "杂务屋原词，答案是姓孙的", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "蒸笼铺买的牛肉包子", "gold_turns": [281], "why": "蒸笼铺/牛肉包子原词", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "verbatim", "query": "灵貂抱着玩具睡觉", "gold_turns": [278], "why": "逐字；但 20 条同文种子观察也含灵貂，考察重复干扰下的头部精度", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "那条虫子的正经名字叫什么", "gold_turns": [300], "why": "虫子 vs 活物/根骨蛹，零重叠", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "楼里最多肯出多少", "gold_turns": [297], "why": "最多肯出多少 vs 七枚中品灵石是上限", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "我要多少才肯把东西留下", "gold_turns": [299], "why": "一百枚中品灵石那轮；与 t297 的上限是两回事，考察不要混", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "那东西是残的还是整的", "gold_turns": [292], "why": "残/整 vs 碎片且不完整，零重叠", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "谁负责招人", "gold_turns": [300], "why": "招人 vs 人事，答案是赵管事", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "东市有人在打听我", "gold_turns": [305], "why": "打听 vs 打探", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "早上吃了什么", "gold_turns": [281], "why": "早上 vs 早饭；只认吃到的那轮（牛肉包子），t280 只是安排", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "小家伙抱着那个圆东西睡了", "gold_turns": [278], "why": "小家伙 vs 灵貂、圆东西 vs 圆球；同时压 20 条重复种子观察", "status": "missing_session"}
+{"session": "九幽大陆-20260520-e23032", "kind": "paraphrase", "query": "老师傅不肯直接帮我卖，让我去见谁", "gold_turns": [292], "why": "老师傅 vs 钱师傅，见更懂的人即当家", "status": "missing_session"}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "陆小环从伞柄里抽出的是什么兵器", "gold_turns": [4]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "皂衣人撤退时用的是什么信号", "gold_turns": [6]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "陆小环谎称自己在哪个地方打零工", "gold_turns": [9, 15, 18]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "白衣男子被官差带去后院偏房后由哪位郎中救治", "gold_turns": [12]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "中年文书的食盒里装的是什么东西", "gold_turns": [14]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "络腮胡队正为什么不信陆小环的口供", "gold_turns": [18]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "陆小环用什么挑开了耳房的窗栓", "gold_turns": [20]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "官差老张发现假山石异常时是被谁喊走的", "gold_turns": [25]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "陆小环用什么东西安抚了马厩里的黑马", "gold_turns": [32, 34]}
+{"session": "碎影江湖-20261004-219698", "kind": "verbatim", "query": "陆小环从后门逃到西侧背巷时远处传来了什么声音", "gold_turns": [41]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "暗巷里穿白衣服那人最后怎么逃出包围的", "gold_turns": [5, 6]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "陆小环把兵器藏在日常带着的哪件物件里", "gold_turns": [4]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "半夜穿蓑衣提灯笼走出衙门大门的那人", "gold_turns": [20]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "官差头目打算等伤者醒来怎么对质", "gold_turns": [18]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "耳房的灯后来怎么了", "gold_turns": [19]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "官差们后来都奉命聚集到了哪间屋子", "gold_turns": [29]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "那匹黑马为什么突然受惊撞上门框", "gold_turns": [35]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "陆小环躲在假山石缝里听见官差说大门跑了谁", "gold_turns": [24]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "官差检查完马厩后为什么放心离开了", "gold_turns": [39, 40]}
+{"session": "碎影江湖-20261004-219698", "kind": "paraphrase", "query": "陆小环缩在墙根推演了哪条逃跑路线", "gold_turns": [28]}

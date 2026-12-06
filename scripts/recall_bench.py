@@ -49,8 +49,51 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'backend'))
 
 from backend.fact_log import FactLog                         # noqa: E402
-from backend.fact_retrieval import _display_text             # noqa: E402
+from backend.fact_retrieval import _display_text, retrieve as _fr_retrieve  # noqa: E402
 from backend.selector import _topic_tokens                    # noqa: E402
+
+
+class _SimpleResolver:
+    def __init__(self, entities: dict):
+        self.entities = entities
+
+    def canon_eid(self, eid):
+        return eid
+
+
+class _V3SummaryLog:
+    """Adapter allowing recall_bench to score V3 sessions stored as turn_summaries.jsonl."""
+    def __init__(self, memory_dir: Path):
+        self.facts = []
+        entities = {}
+        ts_path = memory_dir / 'turn_summaries.jsonl'
+        idx = 0
+        for line in ts_path.read_text(encoding='utf-8').splitlines():
+            if not line.strip():
+                continue
+            d = json.loads(line)
+            turn = int(d.get('turn', 0) or 0)
+            summary = str(d.get('summary', '') or '').strip()
+            if not summary:
+                continue
+            state = d.get('state_after') or {}
+            onstage = [str(x).strip() for x in (state.get('onstage') or []) if str(x).strip()]
+            for name in onstage:
+                if name not in entities:
+                    entities[name] = {'canonical': name, 'kind': 'npc', 'aliases': []}
+            idx += 1
+            self.facts.append({
+                'id': idx,
+                'turn': turn,
+                'predicate': 'observation',
+                'text': summary,
+                'subject': '',
+                'entities': onstage,
+            })
+        self.resolver = _SimpleResolver(entities)
+
+    def retrieve(self, query: str, *, limit: int = 8) -> list[dict]:
+        return _fr_retrieve(self.facts, self.resolver.entities, query=query, limit=limit)
 
 
 def _label_resolver(log: FactLog):
@@ -70,7 +113,7 @@ KS = (1, 3, 8)
 def find_session(session_id: str, data_root: Path) -> Path | None:
     for sessions_dir in data_root.glob(SESSIONS_GLOB):
         candidate = sessions_dir / session_id
-        if (candidate / 'memory' / 'facts.jsonl').exists():
+        if (candidate / 'memory' / 'facts.jsonl').exists() or (candidate / 'memory' / 'turn_summaries.jsonl').exists():
             return candidate
     return None
 
@@ -187,17 +230,24 @@ def main() -> int:
     data_root = Path(args.data_root)
 
     rows = [json.loads(line) for line in Path(args.bench).read_text(encoding='utf-8').splitlines() if line.strip()]
-    logs: dict[str, FactLog] = {}
+    skipped_missing = sum(1 for r in rows if r.get('status') == 'missing_session')
+    if skipped_missing:
+        print(f'skipped {skipped_missing} missing_session row(s) retained in {Path(args.bench).name}')
+    logs: dict[str, FactLog | _V3SummaryLog | None] = {}
     results = []
     for row in rows:
+        if row.get('status') == 'missing_session':
+            continue
         session_id = row['session']
         if session_id not in logs:
             session_dir = find_session(session_id, data_root)
             if session_dir is None:
                 print(f'!! session not on disk under {data_root}, skipping its rows: {session_id}')
                 logs[session_id] = None
-            else:
+            elif (session_dir / 'memory' / 'facts.jsonl').exists():
                 logs[session_id] = FactLog.load(session_dir / 'memory')
+            else:
+                logs[session_id] = _V3SummaryLog(session_dir / 'memory')
         log = logs[session_id]
         if log is None:
             continue
