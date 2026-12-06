@@ -372,6 +372,34 @@ def test_conflict_rule_regressions_non_negation_ordinals_routes_and_zai(tmp_path
     assert conflict_told['truth'] is not False
 
 
+def test_facts_skip_same_turn_lie_and_false_belief_uses_told_tag(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_lie_fact_skip'
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'facts': [
+                {'content': '地窖里只放着普通药材', 'about': ['地窖', '药材']},  # 与本轮 is_lie 相同 -> 跳过
+                {'content': '地窖里没有普通药材', 'about': ['地窖', '药材']},  # 与本轮 is_lie 冲突 -> 跳过
+                {'content': '药铺门前挂着灯笼', 'about': ['药铺']},  # 正常事实 -> 写入
+            ],
+            'told': [
+                {'speaker': '林大夫', 'listener': '主角', 'content': '地窖里只放着普通药材', 'about': ['地窖', '药材'], 'speaker_believes': False},
+            ],
+        },
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+    facts = [f['content'] for f in mr.load_world_facts(sid)]
+    assert facts == ['药铺门前挂着灯笼']
+
+    # false_belief 标签不得出现「自以为真」，统一使用 told 措辞
+    tag = mr._format_source_tag({'knowledge_source': 'false_belief', 'certainty': 0.7, 'told_by': '林大夫'})
+    assert '自以为真' not in tag
+    assert tag == '听林大夫说，半信半疑'
+
+
 def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_migrate'

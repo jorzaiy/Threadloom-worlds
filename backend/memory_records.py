@@ -1063,7 +1063,29 @@ def ingest_turn_extraction(
                 }))
                 stats['corrections_written'] += 1
 
-        # 2. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
+        # 2. 预先收集本轮 told[] 中判定为 is_lie 的内容，以便跳过 facts[] 中与之相同或冲突的条目
+        raw_told = parsed.get('told') if isinstance(parsed, dict) else None
+        same_turn_lie_items: list[tuple[str, list[str]]] = []
+        if isinstance(raw_told, list):
+            for item in raw_told:
+                if not isinstance(item, dict):
+                    continue
+                sp_raw = str(item.get('speaker', '') or '').strip()
+                li_raw = str(item.get('listener', '') or '').strip()
+                t_content = str(item.get('content', '') or '').strip()
+                t_about = _normalize_about(item.get('about', []))
+                if not sp_raw or not li_raw or not t_content:
+                    continue
+                if not _is_actor_present(sp_raw, present_actors) or not _is_actor_present(li_raw, present_actors):
+                    continue
+                t_conflict = find_higher_authority_conflict(t_content, t_about, 'inferred', facts, baseline_facts=b_facts)
+                if t_conflict:
+                    continue
+                sp_bel = _normalize_truth(item.get('speaker_believes', 'unknown'))
+                if sp_bel is False:
+                    same_turn_lie_items.append((t_content, t_about))
+
+        # 3. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
         raw_facts = parsed.get('facts') if isinstance(parsed, dict) else None
         if isinstance(raw_facts, list):
             for idx, item in enumerate(raw_facts):
@@ -1076,6 +1098,16 @@ def ingest_turn_extraction(
                 else:
                     continue
                 if not content:
+                    continue
+
+                # 跳过与本轮 is_lie 的 told 内容相同或冲突的条目
+                skip_due_to_lie = False
+                for lie_c, lie_ab in same_turn_lie_items:
+                    if _fr_norm(content) == _fr_norm(lie_c) or detect_conflict_detail(content, lie_c, about, lie_ab):
+                        logger.info('Skipped fact identical/conflicting with same-turn lie (turn=%d): %s', turn, content)
+                        skip_due_to_lie = True
+                        break
+                if skip_due_to_lie:
                     continue
 
                 conflict = find_higher_authority_conflict(
@@ -1433,15 +1465,13 @@ def _format_source_tag(rec: dict) -> str:
         return '亲眼所见，确信' if cert >= 0.8 else '亲历所见'
     if src == 'read':
         return '亲眼读到，可信'
-    if src == 'told':
+    if src in {'told', 'false_belief'}:
         conf = '确信' if cert >= 0.8 else ('半信半疑' if cert >= 0.45 else '将信将疑')
         return f'听{told_by or "他人"}说，{conf}'
     if src == 'inferred':
         return '自行推断，存疑' if cert < 0.6 else '推断所得'
     if src == 'rumor':
         return '道听途说，存疑'
-    if src == 'false_belief':
-        return f'听{told_by}说，自以为真' if told_by else '自以为真'
     return src
 
 
