@@ -1109,9 +1109,9 @@ def ingest_turn_extraction(
                 }))
                 stats['corrections_written'] += 1
 
-        # 2. 预先收集本轮 told[] 中判定为 is_lie 的内容，以便跳过 facts[] 中与之相同或冲突的条目
+        # 2. 预先收集本轮 told[] 中判定为 speaker_believes=false 的谎言及其 listener
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
-        same_turn_lie_items: list[tuple[str, list[str]]] = []
+        same_turn_lie_items: list[tuple[str, list[str], str]] = []
         if isinstance(raw_told, list):
             for item in raw_told:
                 if not isinstance(item, dict):
@@ -1126,7 +1126,7 @@ def ingest_turn_extraction(
                     continue
                 sp_bel = _normalize_truth(item.get('speaker_believes', 'unknown'))
                 if sp_bel is False:
-                    same_turn_lie_items.append((t_content, t_about))
+                    same_turn_lie_items.append((t_content, t_about, canonical_owner(li_raw)))
 
         # 3. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
         raw_facts = parsed.get('facts') if isinstance(parsed, dict) else None
@@ -1143,14 +1143,17 @@ def ingest_turn_extraction(
                 if not content:
                     continue
 
-                # 跳过与本轮 is_lie 的 told 内容相同或冲突的条目
-                skip_due_to_lie = False
-                for lie_c, lie_ab in same_turn_lie_items:
-                    if _fr_norm(content) == _fr_norm(lie_c) or detect_conflict_detail(content, lie_c, about, lie_ab):
-                        logger.info('Skipped fact identical/conflicting with same-turn lie (turn=%d): %s', turn, content)
-                        skip_due_to_lie = True
+                # 跳过与本轮谎言完全相同的 fact；与本轮谎言冲突的 fact（往往是真相）写 world_fact，但不给该谎言的 listener 发 witnessed
+                skip_identical_lie = False
+                lie_excluded_listeners: set[str] = set()
+                for lie_c, lie_ab, lie_listener in same_turn_lie_items:
+                    if _fr_norm(content) == _fr_norm(lie_c):
+                        logger.info('Skipped fact identical to same-turn lie (turn=%d): %s', turn, content)
+                        skip_identical_lie = True
                         break
-                if skip_due_to_lie:
+                    if detect_conflict_detail(content, lie_c, about, lie_ab):
+                        lie_excluded_listeners.add(lie_listener)
+                if skip_identical_lie:
                     continue
 
                 conflict = find_higher_authority_conflict(
@@ -1188,8 +1191,10 @@ def ingest_turn_extraction(
                 }))
                 stats['facts_written'] += 1
 
-                # 只给本轮在场者写入 witnessed；不在场者绝不写 witnessed
+                # 只给本轮在场者写入 witnessed（排除被该句谎言蒙蔽的 listener）；不在场者绝不写 witnessed
                 for actor in present_actors:
+                    if actor in lie_excluded_listeners:
+                        continue
                     rid = make_record_id(actor, content, 'witnessed', turn, salt=f'{idx}')
                     _upsert_record(records, _normalize_record({
                         'id': rid,

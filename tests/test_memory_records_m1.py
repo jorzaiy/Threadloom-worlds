@@ -448,8 +448,8 @@ def test_facts_skip_same_turn_lie_and_false_belief_uses_told_tag(tmp_path, monke
         state={'onstage': ['林大夫']},
         parsed={
             'facts': [
-                {'content': '地窖里只放着普通药材', 'about': ['地窖', '药材']},  # 与本轮 is_lie 相同 -> 跳过
-                {'content': '地窖里没有普通药材', 'about': ['地窖', '药材']},  # 与本轮 is_lie 冲突 -> 跳过
+                {'content': '地窖里只放着普通药材', 'about': ['地窖', '药材']},  # 与本轮谎言完全相同 -> 跳过
+                {'content': '地窖里没有普通药材', 'about': ['地窖', '药材']},  # 与本轮谎言冲突（真相）-> 写 world_fact，但不给 listener(主角) 发 witnessed
                 {'content': '药铺门前挂着灯笼', 'about': ['药铺']},  # 正常事实 -> 写入
             ],
             'told': [
@@ -460,7 +460,10 @@ def test_facts_skip_same_turn_lie_and_false_belief_uses_told_tag(tmp_path, monke
         baseline_facts=[],
     )
     facts = [f['content'] for f in mr.load_world_facts(sid)]
-    assert facts == ['药铺门前挂着灯笼']
+    assert facts == ['地窖里没有普通药材', '药铺门前挂着灯笼']
+    recs = mr.load_records(sid)
+    assert any(r['owner'] == '林大夫' and r['content'] == '地窖里没有普通药材' and r['knowledge_source'] == 'witnessed' for r in recs)
+    assert not any(r['owner'] == '主角' and r['content'] == '地窖里没有普通药材' and r['knowledge_source'] == 'witnessed' for r in recs)
 
     # false_belief 标签不得出现「自以为真」，统一使用 told 措辞
     tag = mr._format_source_tag({'knowledge_source': 'false_belief', 'certainty': 0.7, 'told_by': '林大夫'})

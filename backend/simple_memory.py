@@ -685,7 +685,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     if is_records_enabled():
         user_prompt += (
             "\n\n7. 结构化记忆抽取（供代码校验落盘）：\n"
-            "   - facts：本轮新确立的客观事实数组，每项 {\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"]}；无则 []。\n"
+            "   - facts：仅记录本轮在场所有人都能亲眼看到或亲耳听到的公开客观事实，每项 {\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"]}；只有部分人知道或未公开的事不要写进 facts，应写进 told 或 secrets；无则 []。\n"
             "   - told：本轮对话中明确发生的信息告知，每项 {\"speaker\": \"说话者\", \"listener\": \"听者\", \"content\": \"告知内容\", \"speaker_believes\": true/false/\"unknown\"}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。\n"
             "   - corrections：玩家本轮明确纠正的设定（如“【设定】玩家纠正：...”），每项 {\"content\": \"纠正内容\", \"about\": [\"涉及实体\"]}；无则 []。\n"
             "请在输出 JSON 的顶层额外包含 \"facts\"、\"told\"、\"corrections\" 三个数组字段。"
