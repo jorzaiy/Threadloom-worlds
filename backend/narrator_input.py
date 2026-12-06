@@ -818,30 +818,59 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
 
     # 10. Memory V3 分层记忆区块（按顺序放在世界书之后、推进规则之前）
     mem_ctx = context.get('memory_context', {})
+    total_budget = context.get('total_prompt_chars')
+
     super_block = mem_ctx.get('super_summary_block', '').strip()
+    big_block = mem_ctx.get('big_summary_block', '').strip()
+    turn_summary_block = mem_ctx.get('turn_summary_block', '').strip()
+    recall_block = mem_ctx.get('recall_memory_block', '').strip()
+    state_block = mem_ctx.get('state_block', '').strip()
+
+    if total_budget is not None:
+        # M3 分块上限起点：召回 4000、阶段记忆 6000、近期小结 3000
+        if len(recall_block) > 4000:
+            recall_block = recall_block[:4000].rsplit('\n', 1)[0]
+        stage_budget = 6000
+        if len(super_block) + len(big_block) > stage_budget:
+            avail_big = max(0, stage_budget - len(super_block))
+            if len(big_block) > avail_big:
+                big_lines = big_block.splitlines()
+                while big_lines and len('\n'.join(big_lines)) > avail_big:
+                    big_lines.pop(0)
+                big_block = '\n'.join(big_lines)
+        if len(turn_summary_block) > 3000:
+            t_lines = turn_summary_block.splitlines()
+            while t_lines and len('\n'.join(t_lines)) > 3000:
+                t_lines.pop(0)
+            turn_summary_block = '\n'.join(t_lines)
+
     if super_block:
         blocks.append('【长期记忆·超级总结】\n' + super_block)
 
-    big_block = mem_ctx.get('big_summary_block', '').strip()
     if big_block:
         blocks.append('【阶段记忆·大总结】\n' + big_block)
 
-    turn_summary_block = mem_ctx.get('turn_summary_block', '').strip()
     if turn_summary_block:
         blocks.append('【近期逐轮小结】\n' + turn_summary_block)
 
-    state_block = mem_ctx.get('state_block', '').strip()
+    if recall_block:
+        blocks.append('【召回记忆】\n' + recall_block)
+
     if state_block:
         blocks.append('【当前状态】\n' + state_block)
 
-    # 11. 最近 8 轮完整上下文
+    # 11. 最近 N 轮完整上下文
     recent_history = context.get('recent_history', [])
     try:
         recent_full_pairs = max(1, int(context.get('recent_full_prose_turns', 8) or 8))
     except (TypeError, ValueError):
         recent_full_pairs = 8
+
+    # 若启用总预算，先占位，待固定层拼完后再按余量（至少 4 轮）裁剪最近原文
+    recent_block_idx = None
     recent_window_text = _format_recent_window(recent_history, limit_pairs=recent_full_pairs)
     if recent_window_text != '暂无':
+        recent_block_idx = len(blocks)
         blocks.append(
             f'【最近{recent_full_pairs}轮完整上下文】\n'
             '本块与本轮用户输入是当前场景、行动链和短期状态的事实源；它们不得覆盖角色卡、世界设定锁、知情边界和已登记身份。\n'
@@ -901,6 +930,24 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
     )
 
     system_prompt = '\n\n'.join(blocks)
+    if total_budget is not None and recent_block_idx is not None:
+        budget_limit = max(1000, int(total_budget))
+        min_pairs = min(4, recent_full_pairs)
+        cur_pairs = recent_full_pairs
+        while len(system_prompt) > budget_limit and cur_pairs > min_pairs:
+            cur_pairs -= 1
+            trimmed_recent = _format_recent_window(recent_history, limit_pairs=cur_pairs)
+            if trimmed_recent == '暂无':
+                break
+            blocks[recent_block_idx] = (
+                f'【最近{cur_pairs}轮完整上下文】\n'
+                '本块与本轮用户输入是当前场景、行动链和短期状态的事实源；它们不得覆盖角色卡、世界设定锁、知情边界和已登记身份。\n'
+                '本块只用于读取“发生了什么”，不是文风样本；不要模仿最近叙事中过密的动作拆解、身体细节、重复顿挫或相同句式。若旧正文已经反复描写嘴、眼、手指、喉结、背脊等微动作，本轮应收束为一两处必要反应，把篇幅留给对白、信息推进或明确后果。\n'
+                '尤其要核对上一轮叙事末尾已经改变的空间关系、视线范围、人物控制权和行动链；后续必须承接这些变化，除非正文给出可见、可理解的过渡，不得把人物或物件回滚到更早的位置、关系或动作阶段。\n'
+                '如果最近几轮已经反复写过“观察—判断—不点破/不说破/只是看着”等同类镜头，本轮不要再换词重复同一心理观察；必须让外部世界发生可见的新动作、对白、时间推进、环境响应或 NPC 决策。\n'
+                + trimmed_recent
+            )
+            system_prompt = '\n\n'.join(blocks)
 
     user_prompt = '\n'.join([
         '【当前用户输入】',

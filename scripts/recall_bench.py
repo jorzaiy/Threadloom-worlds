@@ -62,6 +62,7 @@ def _label_resolver(log: FactLog):
     return label_of
 
 DEFAULT_BENCH = ROOT / 'tests/fixtures/recall_bench.jsonl'
+SUBJECTIVE_BENCH = ROOT / 'tests/fixtures/subjective_recall_bench.json'
 SESSIONS_GLOB = 'runtime-data/*/characters/*/sessions'
 KS = (1, 3, 8)
 
@@ -118,6 +119,58 @@ def fmt(label: str, stats: dict) -> str:
     return f'  {label:<24} {cells}  MRR {stats["MRR"]:.3f}  misses {stats["misses"]}'
 
 
+def run_subjective_bench(bench_path: Path = SUBJECTIVE_BENCH) -> int:
+    import tempfile
+    import backend.memory_records as mr
+
+    data = json.loads(bench_path.read_text(encoding='utf-8'))
+    sid = data.get('session_id', 'bench_subjective_01')
+    queries = data.get('queries', [])
+
+    orig_resolve = mr.resolve_session_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        mr.resolve_session_dir = lambda s, create=False: (tmp_root / s)
+        try:
+            mr.save_records_store(sid, {'version': 1, 'items': data.get('records', []), 'migrated_secrets': True, 'notices': []})
+            mr.save_world_facts_store(sid, {'version': 1, 'items': data.get('world_facts', [])})
+
+            pos_ranks = []
+            neg_violations = 0
+            neg_total = 0
+            print(f'\n### subjective memory bench ({len(queries)} queries)')
+            for q in queries:
+                res = mr.recall_memory_for_turn(
+                    sid,
+                    query=q['query'],
+                    state={'onstage': q.get('onstage', []), 'location': q.get('location', '')},
+                    current_turn=16,
+                    max_chars=4000,
+                    baseline_facts=[],
+                )
+                injected_ids = [it['id'] for it in res['injected_items']]
+                gold = set(q.get('gold_ids', []))
+                forbidden = set(q.get('forbidden_ids', []))
+                if gold:
+                    rank = next((i for i, rid in enumerate(injected_ids, start=1) if rid in gold), None)
+                    pos_ranks.append(rank)
+                    mark = str(rank) if rank else '·'
+                    print(f'  [{q["kind"]:<16}] rank {mark:>2}  {q["query"]}')
+                if forbidden:
+                    neg_total += 1
+                    leaked = forbidden & set(injected_ids)
+                    if leaked:
+                        neg_violations += 1
+                    print(f'  [{q["kind"]:<16}] {"LEAK" if leaked else "OK  "}  {q["query"]}')
+
+            stats = summarise(pos_ranks)
+            print(fmt('subjective recall', stats))
+            print(f'  negative isolation       {neg_total - neg_violations}/{neg_total} clean (leaks={neg_violations})')
+        finally:
+            mr.resolve_session_dir = orig_resolve
+    return 0 if (stats['misses'] == 0 and neg_violations == 0) else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--bench', default=str(DEFAULT_BENCH))
@@ -126,7 +179,11 @@ def main() -> int:
     parser.add_argument('--gate', action='store_true')
     parser.add_argument('--lenient-baseline', action='store_true',
                         help='credit the baseline for zero-overlap facts its recency tie-break happens to surface')
+    parser.add_argument('--subjective', action='store_true',
+                        help='run subjective memory bench (tests/fixtures/subjective_recall_bench.json)')
     args = parser.parse_args()
+    if args.subjective:
+        return run_subjective_bench()
     data_root = Path(args.data_root)
 
     rows = [json.loads(line) for line in Path(args.bench).read_text(encoding='utf-8').splitlines() if line.strip()]

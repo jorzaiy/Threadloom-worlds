@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""M3 单元测试：候选池过滤、RRF+结构打分、去重、配额截断、总预算与隐私隔离。"""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'backend'))
+
+import memory_records as mr
+from narrator_input import build_narrator_input
+
+
+def _patch_env(monkeypatch, tmp_path, *, records_enabled=True):
+    def _fake_resolve(sid, create=False):
+        d = tmp_path / sid
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    monkeypatch.setattr('memory_records.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('simple_memory.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('runtime_store.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': records_enabled}})
+
+
+def test_recall_filtering_dedup_pinned_and_quota(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm3_recall'
+
+    mr.save_records_store(sid, {
+        'version': 1,
+        'migrated_secrets': True,
+        'notices': [],
+        'items': [
+            # 1. 不在场 NPC -> 排除
+            {'id': 'rec_off', 'owner': '陈掌柜', 'about': ['密室'], 'content': '密室在柴房底下', 'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True, 'created_turn': 1, 'importance': 0.9},
+            # 2. 标错 -> 排除
+            {'id': 'rec_flag', 'owner': '主角', 'about': ['古井'], 'content': '古井已经干涸', 'knowledge_source': 'inferred', 'certainty': 0.5, 'truth': False, 'created_turn': 1, 'flagged_wrong': True},
+            # 3. 置顶 -> 直接进入
+            {'id': 'rec_pin', 'owner': '主角', 'about': ['铜牌'], 'content': '怀里揣着半块铜牌', 'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True, 'created_turn': 1, 'pinned': True},
+            # 4. 同文重复（一条 witnessed 一条 rumor）-> 去重保留高分
+            {'id': 'rec_dup1', 'owner': '林大夫', 'about': ['井水'], 'content': '井水昨夜发苦', 'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True, 'created_turn': 5, 'importance': 0.8},
+            {'id': 'rec_dup2', 'owner': '林大夫', 'about': ['井水'], 'content': '井水昨夜发苦', 'knowledge_source': 'rumor', 'certainty': 0.3, 'truth': 'unknown', 'created_turn': 4, 'importance': 0.5},
+            # 5. 低可信传闻，测试配额截断
+            {'id': 'rec_rumor', 'owner': '林大夫', 'about': ['集市'], 'content': '听说东街集市明天涨价' + '很长' * 60, 'knowledge_source': 'rumor', 'certainty': 0.25, 'truth': 'unknown', 'created_turn': 2, 'importance': 0.2},
+        ],
+    })
+
+    res = mr.recall_memory_for_turn(
+        sid,
+        query='井水为什么发苦',
+        state={'onstage': ['林大夫'], 'location': '青石镇药铺'},
+        current_turn=6,
+        max_chars=260,
+        baseline_facts=[],
+    )
+
+    injected_ids = [it['id'] for it in res['injected_items']]
+    assert 'rec_pin' in injected_ids
+    assert 'rec_dup1' in injected_ids
+    assert 'rec_off' not in injected_ids
+    assert 'rec_flag' not in injected_ids
+    assert 'rec_dup2' not in injected_ids
+    assert 'rec_rumor' not in injected_ids
+
+    trace_by_id = {t['id']: t for t in res['injection_trace']}
+    assert trace_by_id['rec_off']['drop_reason'] == 'offstage'
+    assert trace_by_id['rec_flag']['drop_reason'] == 'flagged_wrong'
+    assert trace_by_id['rec_dup2']['drop_reason'] == 'dedup'
+    assert trace_by_id['rec_rumor']['drop_reason'] == 'quota'
+    assert trace_by_id['rec_dup1']['score_breakdown']['rumor_penalty'] == 0.0
+    assert trace_by_id['rec_rumor']['score_breakdown']['rumor_penalty'] == -0.2
+    assert '### 主角' in res['recall_block']
+    assert '### 林大夫' in res['recall_block']
+
+
+def test_lying_truth_not_exposed_to_listener_in_recall_block(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm3_lie_privacy'
+
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'told': [{'speaker': '林大夫', 'listener': '主角', 'content': '地窖里只有普通药材', 'about': ['地窖'], 'speaker_believes': False}],
+        },
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+
+    # 仅主角在场时（林大夫不在场），只能看到主角的 told 记录，绝不能出现 truth=false 或假话字样
+    res_pc_only = mr.recall_memory_for_turn(
+        sid,
+        query='地窖里有什么',
+        state={'onstage': [], 'location': '地窖'},
+        current_turn=2,
+        max_chars=2000,
+        baseline_facts=[],
+    )
+    assert '地窖里只有普通药材' in res_pc_only['recall_block']
+    assert '假话' not in res_pc_only['recall_block']
+    assert 'false' not in res_pc_only['recall_block'].lower()
+
+
+def test_total_prompt_budget_keeps_at_least_4_recent_turns():
+    history = []
+    for i in range(1, 11):
+        history.append({'role': 'user', 'content': f'第{i}轮行动：' + '走动观察' * 30})
+        history.append({'role': 'assistant', 'content': f'第{i}轮正文：' + '周围静悄悄的。' * 60, 'completion_status': 'complete'})
+
+    context = {
+        'runtime_rules': '固定规则',
+        'character_core': {'name': '测试世界'},
+        'active_preset': {'reply_rules': ['规则1']},
+        'memory_context': {
+            'super_summary_block': '超级总结内容',
+            'big_summary_block': '\n'.join(f'大总结第{i}段：' + '剧情推进' * 40 for i in range(1, 50)),  # > 6000
+            'turn_summary_block': '\n'.join(f'第{i}轮：小结内容' * 20 for i in range(1, 30)),  # > 3000
+            'recall_memory_block': '### 主角\n- （亲眼所见，确信）测试记忆',
+            'state_block': '地点：药铺',
+        },
+        'recent_history': history,
+        'recent_full_prose_turns': 10,
+        'total_prompt_chars': 15000,
+        'scene_facts': {'location': '药铺', 'onstage_npcs': []},
+    }
+
+    sys_prompt, _ = build_narrator_input(context, '继续观察')
+    assert '【召回记忆】' in sys_prompt
+    # 至少保留 4 轮（第 7、8、9、10 轮）
+    assert '第10轮正文' in sys_prompt
+    assert '第7轮正文' in sys_prompt
+    # 旧的第 1 轮应被总预算裁剪掉
+    assert '第1轮正文' not in sys_prompt

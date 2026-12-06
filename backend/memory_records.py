@@ -18,11 +18,13 @@ from typing import Any, Optional
 
 try:
     from .atomic_io import atomic_write_json
+    from .fact_retrieval import _norm as _fr_norm, _tokens as _fr_tokens, retrieve as _fr_retrieve
     from .model_config import load_runtime_config
     from .name_sanitizer import protagonist_names
     from .paths import character_source_root, resolve_session_dir
 except ImportError:
     from atomic_io import atomic_write_json
+    from fact_retrieval import _norm as _fr_norm, _tokens as _fr_tokens, retrieve as _fr_retrieve
     from model_config import load_runtime_config
     from name_sanitizer import protagonist_names
     from paths import character_source_root, resolve_session_dir
@@ -1069,3 +1071,309 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
             save_world_facts_store(session_id, f_store)
 
     return summary
+
+
+# ---------------------------------------------------------------------------
+# M3: 候选池过滤、三车道 RRF 召回打分、去重与按人分组注入
+# ---------------------------------------------------------------------------
+
+def _format_source_tag(rec: dict) -> str:
+    src = rec.get('knowledge_source', 'inferred')
+    cert = float(rec.get('certainty', 0.5) or 0.5)
+    told_by = str(rec.get('told_by', '') or '').strip()
+    if src == 'witnessed':
+        return '亲眼所见，确信' if cert >= 0.8 else '亲历所见'
+    if src == 'read':
+        return '亲眼读到，可信'
+    if src == 'told':
+        conf = '确信' if cert >= 0.8 else ('半信半疑' if cert >= 0.45 else '将信将疑')
+        return f'听{told_by or "他人"}说，{conf}'
+    if src == 'inferred':
+        return '自行推断，存疑' if cert < 0.6 else '推断所得'
+    if src == 'rumor':
+        return '道听途说，存疑'
+    if src == 'false_belief':
+        return f'听{told_by}说，自以为真' if told_by else '自以为真'
+    return src
+
+
+def _format_record_line(rec: dict) -> str:
+    """格式化单条主观记录。注意：绝不向听者暴露 truth 字段。"""
+    tag = _format_source_tag(rec)
+    pin_mark = '[置顶] ' if rec.get('pinned') else ''
+    return f"- {pin_mark}（{tag}）{rec['content']}"
+
+
+def _format_fact_line(fact: dict) -> str:
+    auth = fact.get('authority', 'inferred')
+    auth_label = {
+        'card': '角色卡设定',
+        'lorebook': '世界书设定',
+        'player_correction': '玩家纠正',
+        'inferred': '已知事实',
+    }.get(auth, '已知事实')
+    return f"- （{auth_label}）{fact['content']}"
+
+
+def recall_memory_for_turn(
+    session_id: str,
+    *,
+    query: str,
+    state: dict,
+    current_turn: int = 1,
+    max_chars: int = 4000,
+    baseline_facts: list[dict] | None = None,
+) -> dict:
+    """对 records 与 world_facts 进行候选过滤、三车道 RRF + 结构打分、去重与配额截断。"""
+    records = load_records(session_id)
+    session_facts = load_world_facts(session_id)
+    b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
+    all_world_facts = list(session_facts) + list(b_facts)
+
+    present_actors = _present_actors_from_state(state or {})
+    present_set = set(present_actors)
+    location = str((state or {}).get('location', '') or '').strip()
+    if location in {'待确认', '未明'}:
+        location = ''
+
+    # 收集主角已知内容集合（用于判断 world_facts 主角是否已知）
+    pc_known_contents = {
+        r['content'] for r in records
+        if not r.get('flagged_wrong') and is_protagonist_alias(r.get('owner', '')) and r.get('truth') is not False
+    }
+
+    trace_items: list[dict] = []
+    candidates: list[dict] = []
+
+    # 1. 过滤 records 候选池
+    for rec in records:
+        owner = canonical_owner(rec.get('owner', ''))
+        if rec.get('flagged_wrong'):
+            trace_items.append({
+                'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],
+                'about': rec.get('about', []), 'knowledge_source': rec.get('knowledge_source', ''),
+                'certainty': rec.get('certainty', 0.5), 'block': '【召回记忆】',
+                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': bool(rec.get('pinned')), 'flagged_wrong': True,
+                'injected': False, 'drop_reason': 'flagged_wrong',
+            })
+            continue
+        if not _is_actor_present(owner, present_actors):
+            trace_items.append({
+                'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],
+                'about': rec.get('about', []), 'knowledge_source': rec.get('knowledge_source', ''),
+                'certainty': rec.get('certainty', 0.5), 'block': '【召回记忆】',
+                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': bool(rec.get('pinned')), 'flagged_wrong': False,
+                'injected': False, 'drop_reason': 'offstage',
+            })
+            continue
+        candidates.append({'kind': 'record', 'item': rec, 'owner': owner})
+
+    # 2. 过滤 world_facts 候选池
+    for fact in all_world_facts:
+        auth = fact.get('authority', 'inferred')
+        about_set = set(fact.get('about', []))
+        is_pc_known = (auth == 'player_correction') or (fact['content'] in pc_known_contents)
+        is_relevant_canon = (auth in {'card', 'lorebook'}) and (
+            bool(about_set & present_set)
+            or (location and location in about_set)
+            or (location and location in fact['content'])
+            or any(p != '主角' and p in fact['content'] for p in present_set)
+        )
+        if not (is_pc_known or is_relevant_canon):
+            trace_items.append({
+                'id': fact['id'], 'kind': 'world_fact', 'owner': '世界事实', 'content': fact['content'],
+                'about': fact.get('about', []), 'knowledge_source': auth,
+                'certainty': 1.0, 'block': '【召回记忆】',
+                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': False, 'flagged_wrong': False,
+                'injected': False, 'drop_reason': 'not_known',
+            })
+            continue
+        candidates.append({'kind': 'world_fact', 'item': fact, 'owner': '客观世界事实'})
+
+    if not candidates:
+        return {'recall_block': '', 'injected_items': [], 'injection_trace': trace_items, 'char_count': 0}
+
+    # 3. 构造 fact_retrieval 输入以复用三车道 RRF
+    synth_entities: dict[str, dict] = {}
+    all_entity_names: set[str] = set(present_set)
+    if location:
+        all_entity_names.add(location)
+    for c in candidates:
+        for ab in (c['item'].get('about') or []):
+            if ab:
+                all_entity_names.add(ab)
+    for name in sorted(all_entity_names):
+        if name == '主角':
+            continue
+        synth_entities[name] = {'canonical': name, 'kind': 'npc', 'aliases': []}
+
+    query_norm = _fr_norm(query)
+    query_entities = {name for name in all_entity_names if _fr_norm(name) and _fr_norm(name) in query_norm}
+    dictionary = sorted({_fr_norm(n) for n in all_entity_names if len(_fr_norm(n)) >= 2}, key=len, reverse=True)
+    query_tokens = set(_fr_tokens(query, dictionary)) if query_norm else set()
+
+    synth_facts: list[dict] = []
+    for idx, c in enumerate(candidates):
+        it = c['item']
+        turn_num = int(it.get('created_turn', 0) or 0) if c['kind'] == 'record' else int(current_turn or 1)
+        synth_facts.append({
+            'id': idx,
+            'turn': turn_num,
+            'predicate': 'knows' if c['kind'] == 'record' else 'observation',
+            'text': it['content'],
+            'subject': c['owner'] if c['owner'] != '主角' else '',
+            'entities': list(dict.fromkeys([c['owner']] + list(it.get('about') or []))),
+        })
+
+    rrf_hits = _fr_retrieve(
+        synth_facts,
+        synth_entities,
+        query=query,
+        recent_turns=3,
+        limit=len(synth_facts),
+        now_turn=max(1, int(current_turn or 1)),
+    )
+    rrf_by_idx = {h['fact_id']: h for h in rrf_hits}
+
+    # 4. 计算综合得分与命中理由
+    context_entity_set = set(present_set) | ({location} if location else set()) | query_entities
+    scored_entries: list[dict] = []
+    for idx, c in enumerate(candidates):
+        it = c['item']
+        is_rec = (c['kind'] == 'record')
+        rrf_hit = rrf_by_idx.get(idx, {})
+        rrf_score = float(rrf_hit.get('score', 0.0) or 0.0)
+        lanes = rrf_hit.get('lanes', {}) or {}
+
+        about_list = list(it.get('about') or [])
+        about_hits = [ab for ab in about_list if ab in context_entity_set]
+        about_bonus = 0.30 if about_hits else 0.0
+
+        cert = float(it.get('certainty', 0.9 if not is_rec else 0.5) or 0.5)
+        imp = float(it.get('importance', 0.7 if not is_rec else 0.5) or 0.5)
+        cert_bonus = 0.15 * cert
+        imp_bonus = 0.10 * imp
+        is_low_rumor = is_rec and it.get('knowledge_source') == 'rumor' and cert < 0.4
+        rumor_penalty = -0.20 if is_low_rumor else 0.0
+
+        total_score = rrf_score + about_bonus + cert_bonus + imp_bonus + rumor_penalty
+
+        reasons: list[str] = []
+        if lanes:
+            lane_str = ','.join(f'{k}#{v}' for k, v in lanes.items())
+            reasons.append(f'车道:{lane_str}')
+        if about_hits:
+            reasons.append('实体:' + '、'.join(about_hits[:3]))
+        if query_tokens:
+            doc_toks = set(_fr_tokens(it['content'], dictionary))
+            kw_hits = sorted(t for t in (query_tokens & doc_toks) if len(t) >= 2)[:3]
+            if kw_hits:
+                reasons.append('词:' + '、'.join(kw_hits))
+
+        # 判断是否强制置顶
+        pinned_active = False
+        if is_rec and it.get('pinned'):
+            if it.get('pin_when_present'):
+                pinned_active = bool(about_hits) or (c['owner'] in present_set)
+            else:
+                pinned_active = True
+
+        scored_entries.append({
+            'id': it['id'],
+            'kind': c['kind'],
+            'owner': c['owner'],
+            'item': it,
+            'content': it['content'],
+            'about': about_list,
+            'knowledge_source': it.get('knowledge_source', it.get('authority', '')),
+            'certainty': cert,
+            'block': '【召回记忆】',
+            'score': round(total_score, 4),
+            'score_breakdown': {
+                'rrf': round(rrf_score, 4),
+                'about_bonus': round(about_bonus, 4),
+                'certainty_bonus': round(cert_bonus, 4),
+                'importance_bonus': round(imp_bonus, 4),
+                'rumor_penalty': round(rumor_penalty, 4),
+            },
+            'reasons': reasons if reasons else (['置顶强制注入'] if pinned_active else ['基础候选']),
+            'pinned': bool(is_rec and it.get('pinned')),
+            'pinned_active': pinned_active,
+            'flagged_wrong': False,
+            'injected': False,
+            'drop_reason': '',
+        })
+
+    # 5. 同文去重先于排序（pinned 优先保留，否则保留高分）
+    scored_entries.sort(key=lambda e: (1 if e['pinned_active'] else 0, e['score']), reverse=True)
+    deduped_entries: list[dict] = []
+    seen_texts: set[tuple[str, str]] = set()
+    for entry in scored_entries:
+        norm_key = (entry['owner'], _fr_norm(entry['content']))
+        if norm_key in seen_texts:
+            entry['drop_reason'] = 'dedup'
+            trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
+            continue
+        seen_texts.add(norm_key)
+        deduped_entries.append(entry)
+
+    # 6. pinned 直接进入，其余按总分降序装填直到 max_chars
+    pinned_list = [e for e in deduped_entries if e['pinned_active']]
+    normal_list = [e for e in deduped_entries if not e['pinned_active']]
+    normal_list.sort(key=lambda e: e['score'], reverse=True)
+    ordered = pinned_list + normal_list
+
+    header_intro = '以下为各在场角色的主观记忆与已知事实，请严格按角色各自视角与可信度使用，不可把某人的误信、秘密或说谎真相泄露给不知情的听者。'
+    used_chars = len(header_intro) + 2
+    injected: list[dict] = []
+
+    for entry in ordered:
+        line = _format_record_line(entry['item']) if entry['kind'] == 'record' else _format_fact_line(entry['item'])
+        line_cost = len(line) + 16  # 预留分组标题开销
+        if entry['pinned_active'] or (used_chars + line_cost <= max_chars) or not injected:
+            if not entry['pinned_active'] and (used_chars + len(line) + 1 > max_chars) and injected:
+                entry['drop_reason'] = 'quota'
+                trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
+                continue
+            entry['injected'] = True
+            entry['rendered_line'] = line
+            used_chars += len(line) + 1
+            injected.append(entry)
+        else:
+            entry['drop_reason'] = 'quota'
+        trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
+
+    # 更新被命中的 records 的 last_hit_turn
+    hit_rec_ids = {e['id'] for e in injected if e['kind'] == 'record'}
+    if hit_rec_ids and current_turn > 0:
+        with _RECORDS_LOCK:
+            r_store = load_records_store(session_id)
+            changed = False
+            for r in r_store['items']:
+                if r['id'] in hit_rec_ids and int(r.get('last_hit_turn', 0) or 0) < current_turn:
+                    r['last_hit_turn'] = int(current_turn)
+                    changed = True
+            if changed:
+                save_records_store(session_id, r_store)
+
+    # 7. 按人分组渲染
+    groups: dict[str, list[str]] = {}
+    for entry in injected:
+        grp = entry['owner']
+        groups.setdefault(grp, []).append(entry['rendered_line'])
+
+    lines = [header_intro]
+    for grp, grp_lines in groups.items():
+        lines.append(f'### {grp}')
+        lines.extend(grp_lines)
+
+    recall_block = '\n'.join(lines) if injected else ''
+    return {
+        'recall_block': recall_block,
+        'injected_items': [{k: v for k, v in e.items() if k not in {'item', 'pinned_active', 'rendered_line'}} for e in injected],
+        'injection_trace': trace_items,
+        'char_count': len(recall_block),
+    }
