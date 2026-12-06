@@ -1660,8 +1660,9 @@ def recall_memory_for_turn(
         seen_texts.add(norm_key)
         deduped_entries.append(entry)
 
-    # 6. pinned 直接进入，其余按总分降序装填直到 max_chars
+    # 6. pinned 优先（按分数降序），均计入配额；超限按分数丢弃并写 drop_reason
     pinned_list = [e for e in deduped_entries if e['pinned_active']]
+    pinned_list.sort(key=lambda e: e['score'], reverse=True)
     normal_list = [e for e in deduped_entries if not e['pinned_active']]
     normal_list.sort(key=lambda e: e['score'], reverse=True)
     ordered = pinned_list + normal_list
@@ -1669,21 +1670,20 @@ def recall_memory_for_turn(
     header_intro = '以下为各在场角色的主观记忆与已知事实，请严格按角色各自视角与可信度使用，不可把某人的误信、秘密或说谎真相泄露给不知情的听者。'
     used_chars = len(header_intro) + 2
     injected: list[dict] = []
+    seen_groups: set[str] = set()
 
     for entry in ordered:
         line = _format_record_line(entry['item']) if entry['kind'] == 'record' else _format_fact_line(entry['item'])
-        line_cost = len(line) + 16  # 预留分组标题开销
-        if entry['pinned_active'] or (used_chars + line_cost <= max_chars) or not injected:
-            if not entry['pinned_active'] and (used_chars + len(line) + 1 > max_chars) and injected:
-                entry['drop_reason'] = 'quota'
-                trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
-                continue
+        grp_overhead = (len(f"### {entry['owner']}\n") if entry['owner'] not in seen_groups else 0)
+        line_cost = len(line) + 1 + grp_overhead
+        if used_chars + line_cost <= max_chars:
             entry['injected'] = True
             entry['rendered_line'] = line
-            used_chars += len(line) + 1
+            used_chars += line_cost
+            seen_groups.add(entry['owner'])
             injected.append(entry)
         else:
-            entry['drop_reason'] = 'quota'
+            entry['drop_reason'] = 'quota_pinned' if entry['pinned_active'] else 'quota'
         trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
 
     # 更新被命中的 records 的 last_hit_turn

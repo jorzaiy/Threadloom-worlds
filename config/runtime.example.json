@@ -18,6 +18,7 @@
     "recent_history_turns": 8,
     "recent_full_prose_turns": 8,
     "max_memory_chars": 40000,
+    "recall_max_chars": 4000,
     "total_prompt_chars": 32000,
     "big_every": 100,
     "super_every": 5,

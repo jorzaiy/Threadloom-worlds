@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import json
+import logging
 import re
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 try:
     from .name_sanitizer import looks_like_transient_posture
@@ -827,9 +830,7 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
     state_block = mem_ctx.get('state_block', '').strip()
 
     if total_budget is not None:
-        # M3 分块上限起点：召回 4000、阶段记忆 6000、近期小结 3000
-        if len(recall_block) > 4000:
-            recall_block = recall_block[:4000].rsplit('\n', 1)[0]
+        # M3 分块上限：阶段记忆（超级+大总结）6000、近期小结 3000；召回上限由 recall_max_chars 控制，不在此硬截断
         stage_budget = 6000
         if len(super_block) + len(big_block) > stage_budget:
             avail_big = max(0, stage_budget - len(super_block))
@@ -838,22 +839,35 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
                 while big_lines and len('\n'.join(big_lines)) > avail_big:
                     big_lines.pop(0)
                 big_block = '\n'.join(big_lines)
+            if len(super_block) > stage_budget:
+                sup_lines = super_block.splitlines()
+                while sup_lines and len('\n'.join(sup_lines)) > stage_budget:
+                    sup_lines.pop(0)
+                super_block = '\n'.join(sup_lines)
         if len(turn_summary_block) > 3000:
             t_lines = turn_summary_block.splitlines()
             while t_lines and len('\n'.join(t_lines)) > 3000:
                 t_lines.pop(0)
             turn_summary_block = '\n'.join(t_lines)
 
+    super_block_idx = None
     if super_block:
+        super_block_idx = len(blocks)
         blocks.append('【长期记忆·超级总结】\n' + super_block)
 
+    big_block_idx = None
     if big_block:
+        big_block_idx = len(blocks)
         blocks.append('【阶段记忆·大总结】\n' + big_block)
 
+    turn_summary_block_idx = None
     if turn_summary_block:
+        turn_summary_block_idx = len(blocks)
         blocks.append('【近期逐轮小结】\n' + turn_summary_block)
 
+    recall_block_idx = None
     if recall_block:
+        recall_block_idx = len(blocks)
         blocks.append('【召回记忆】\n' + recall_block)
 
     if state_block:
@@ -948,6 +962,41 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
                 + trimmed_recent
             )
             system_prompt = '\n\n'.join(blocks)
+
+        # 若最近原文已减到 min_pairs 仍超总预算，依次截断：召回 -> 近期小结 -> 阶段记忆（大总结、超级总结），并记日志
+        if len(system_prompt) > budget_limit:
+            logger.warning(
+                'Prompt exceeds total_prompt_chars (%d > %d) even at %d recent turns; truncating recall -> turn_summary -> stage',
+                len(system_prompt), budget_limit, cur_pairs,
+            )
+
+            def _trim_block(idx: int | None, header: str, content: str) -> str:
+                nonlocal system_prompt
+                if idx is None or not content or len(system_prompt) <= budget_limit:
+                    return content
+                excess = len(system_prompt) - budget_limit
+                if excess >= len(content):
+                    blocks[idx] = ''
+                    content = ''
+                else:
+                    lines = content.splitlines()
+                    while lines and len(content) > 0 and excess > 0:
+                        dropped = lines.pop(0)
+                        excess -= len(dropped) + 1
+                    content = '\n'.join(lines)
+                    blocks[idx] = f'{header}\n{content}' if content else ''
+                system_prompt = '\n\n'.join(b for b in blocks if b)
+                return content
+
+            new_recall = _trim_block(recall_block_idx, '【召回记忆】', recall_block)
+            if new_recall != recall_block and isinstance(mem_ctx.get('injection_trace'), list):
+                for tr in mem_ctx['injection_trace']:
+                    if tr.get('injected') and tr.get('content', '') not in new_recall:
+                        tr['injected'] = False
+                        tr['drop_reason'] = 'quota_total_budget'
+            _trim_block(turn_summary_block_idx, '【近期逐轮小结】', turn_summary_block)
+            _trim_block(big_block_idx, '【阶段记忆·大总结】', big_block)
+            _trim_block(super_block_idx, '【长期记忆·超级总结】', super_block)
 
     user_prompt = '\n'.join([
         '【当前用户输入】',

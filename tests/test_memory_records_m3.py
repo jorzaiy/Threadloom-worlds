@@ -121,7 +121,7 @@ def test_total_prompt_budget_keeps_at_least_4_recent_turns():
         },
         'recent_history': history,
         'recent_full_prose_turns': 10,
-        'total_prompt_chars': 15000,
+        'total_prompt_chars': 18000,
         'scene_facts': {'location': '药铺', 'onstage_npcs': []},
     }
 
@@ -132,3 +132,57 @@ def test_total_prompt_budget_keeps_at_least_4_recent_turns():
     assert '第7轮正文' in sys_prompt
     # 旧的第 1 轮应被总预算裁剪掉
     assert '第1轮正文' not in sys_prompt
+
+
+def test_pinned_over_quota_writes_quota_pinned_and_sequential_budget_truncation(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm3_pinned_quota'
+    mr.save_records_store(sid, {
+        'version': 1,
+        'migrated_secrets': True,
+        'notices': [],
+        'items': [
+            {'id': 'pin_hi', 'owner': '主角', 'about': ['古井'], 'content': '古井井沿有暗红符文' + '很长' * 30, 'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True, 'created_turn': 5, 'importance': 0.9, 'pinned': True},
+            {'id': 'pin_lo', 'owner': '主角', 'about': ['客栈'], 'content': '客栈门前有石狮' + '很长' * 40, 'knowledge_source': 'rumor', 'certainty': 0.25, 'truth': 'unknown', 'created_turn': 1, 'importance': 0.1, 'pinned': True},
+        ],
+    })
+    res = mr.recall_memory_for_turn(
+        sid,
+        query='古井符文',
+        state={'onstage': [], 'location': '古井'},
+        current_turn=6,
+        max_chars=160,
+        baseline_facts=[],
+    )
+    trace_by_id = {t['id']: t for t in res['injection_trace']}
+    assert trace_by_id['pin_hi']['injected'] is True
+    assert trace_by_id['pin_lo']['injected'] is False
+    assert trace_by_id['pin_lo']['drop_reason'] == 'quota_pinned'
+
+    # 即使 4 轮原文仍超总预算时，依次截断 召回 -> 近期小结 -> 阶段记忆（含超级总结）
+    history = []
+    for i in range(1, 5):
+        history.append({'role': 'user', 'content': f'第{i}轮：' + '行动' * 50})
+        history.append({'role': 'assistant', 'content': f'第{i}轮：' + '正文' * 100, 'completion_status': 'complete'})
+    inj_trace = [{'id': 'rec_x', 'content': '召回条目A', 'injected': True, 'drop_reason': ''}]
+    ctx = {
+        'runtime_rules': '规则',
+        'character_core': {'name': '测试'},
+        'active_preset': {'reply_rules': []},
+        'memory_context': {
+            'super_summary_block': '\n'.join(f'超级第{i}段' * 40 for i in range(1, 80)),
+            'big_summary_block': '大总结内容',
+            'turn_summary_block': '\n'.join(f'第{i}轮小结' * 20 for i in range(1, 20)),
+            'recall_memory_block': '### 主角\n- 召回条目A',
+            'injection_trace': inj_trace,
+            'state_block': '地点：古井',
+        },
+        'recent_history': history,
+        'recent_full_prose_turns': 4,
+        'total_prompt_chars': 9500,
+        'scene_facts': {'location': '古井', 'onstage_npcs': []},
+    }
+    sys_prompt, _ = build_narrator_input(ctx, '查看古井')
+    assert '【召回记忆】' not in sys_prompt
+    assert inj_trace[0]['injected'] is False
+    assert inj_trace[0]['drop_reason'] == 'quota_total_budget'

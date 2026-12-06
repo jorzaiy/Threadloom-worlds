@@ -1287,13 +1287,14 @@ def build_runtime_context(session_id: str, user_text: str = '') -> dict:
         from .memory_records import is_records_enabled, recall_memory_for_turn
 
     total_prompt_chars = None
+    recall_max_chars = int(memory_cfg.get('recall_max_chars', 4000) or 4000)
     if is_records_enabled():
         recall_res = recall_memory_for_turn(
             session_id,
             query=user_text,
             state=state_json,
             current_turn=max(1, current_pair_count),
-            max_chars=int(memory_cfg.get('recall_max_chars', 4000) or 4000),
+            max_chars=recall_max_chars,
         )
         memory_context['recall_memory_block'] = recall_res.get('recall_block', '')
         memory_context['injection_trace'] = recall_res.get('injection_trace', [])
@@ -1302,6 +1303,7 @@ def build_runtime_context(session_id: str, user_text: str = '') -> dict:
     return {
         'memory_context': memory_context,
         'total_prompt_chars': total_prompt_chars,
+        'recall_max_chars': recall_max_chars,
         'simple_state': simple_state,
         'runtime_rules': runtime_rules,
         "narrator_identity_reset": narrator_identity_reset,
