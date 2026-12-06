@@ -1,0 +1,427 @@
+{
+  "turn_id": "turn-0008",
+  "injection_trace": [
+    {
+      "id": "rec_166edeb1ea",
+      "kind": "record",
+      "owner": "陈掌柜",
+      "content": "悦来客栈掌柜账本缺了两页",
+      "about": [
+        "悦来客栈",
+        "账本"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.0,
+      "score_breakdown": {},
+      "reasons": [],
+      "pinned": false,
+      "flagged_wrong": false,
+      "injected": false,
+      "drop_reason": "offstage"
+    },
+    {
+      "id": "rec_e589032235",
+      "kind": "record",
+      "owner": "小六子",
+      "content": "古井井沿刻着暗红符文",
+      "about": [
+        "古井",
+        "符文"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.0,
+      "score_breakdown": {},
+      "reasons": [],
+      "pinned": false,
+      "flagged_wrong": false,
+      "injected": false,
+      "drop_reason": "offstage"
+    },
+    {
+      "id": "rec_be4486416a",
+      "kind": "record",
+      "owner": "主角",
+      "content": "药铺柜台后摆着一排朱砂药罐",
+      "about": [
+        "药铺",
+        "朱砂"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.9108,
+      "score_breakdown": {
+        "rrf": 0.4033,
+        "about_bonus": 0.3,
+        "certainty_bonus": 0.1425,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#1,entity#3",
+        "实体:药铺",
+        "词:@药铺、药铺"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （亲眼所见，确信）药铺柜台后摆着一排朱砂药罐"
+    },
+    {
+      "id": "fact_59c045511a",
+      "kind": "world_fact",
+      "owner": "客观世界事实",
+      "content": "药铺柜台后摆着一排朱砂药罐",
+      "about": [
+        "药铺",
+        "朱砂"
+      ],
+      "knowledge_source": "inferred",
+      "certainty": 0.9,
+      "block": "【召回记忆】",
+      "score": 0.8425,
+      "score_breakdown": {
+        "rrf": 0.3375,
+        "about_bonus": 0.3,
+        "certainty_bonus": 0.135,
+        "importance_bonus": 0.07,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#2,entity#2",
+        "实体:药铺",
+        "词:@药铺、药铺"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （已知事实）药铺柜台后摆着一排朱砂药罐"
+    },
+    {
+      "id": "rec_1b2d329a53",
+      "kind": "record",
+      "owner": "林大夫",
+      "content": "药铺柜台后摆着一排朱砂药罐",
+      "about": [
+        "药铺",
+        "朱砂"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.8242,
+      "score_breakdown": {
+        "rrf": 0.3167,
+        "about_bonus": 0.3,
+        "certainty_bonus": 0.1425,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#3,entity#1",
+        "实体:药铺",
+        "词:@药铺、药铺"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （亲眼所见，确信）药铺柜台后摆着一排朱砂药罐"
+    },
+    {
+      "id": "rec_1bc9ab4a6b",
+      "kind": "record",
+      "owner": "林大夫",
+      "content": "我对主角说了假话：地窖里只放着普通药材",
+      "about": [
+        "地窖",
+        "药材",
+        "主角"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.6286,
+      "score_breakdown": {
+        "rrf": 0.1111,
+        "about_bonus": 0.3,
+        "certainty_bonus": 0.1425,
+        "importance_bonus": 0.075,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#7",
+        "实体:主角"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （亲眼所见，确信）我对主角说了假话：地窖里只放着普通药材"
+    },
+    {
+      "id": "rec_5633959562",
+      "kind": "record",
+      "owner": "主角",
+      "content": "悦来客栈掌柜账本缺了两页",
+      "about": [
+        "悦来客栈",
+        "账本"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.3742,
+      "score_breakdown": {
+        "rrf": 0.1667,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.1425,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#4"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （亲眼所见，确信）悦来客栈掌柜账本缺了两页"
+    },
+    {
+      "id": "fact_de2b57b36f",
+      "kind": "world_fact",
+      "owner": "客观世界事实",
+      "content": "悦来客栈掌柜账本缺了两页",
+      "about": [
+        "悦来客栈",
+        "账本"
+      ],
+      "knowledge_source": "inferred",
+      "certainty": 0.9,
+      "block": "【召回记忆】",
+      "score": 0.3479,
+      "score_breakdown": {
+        "rrf": 0.1429,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.135,
+        "importance_bonus": 0.07,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#5"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （已知事实）悦来客栈掌柜账本缺了两页"
+    },
+    {
+      "id": "rec_4611c926cf",
+      "kind": "record",
+      "owner": "主角",
+      "content": "地窖里只放着普通药材",
+      "about": [
+        "地窖",
+        "药材"
+      ],
+      "knowledge_source": "told",
+      "certainty": 0.7,
+      "block": "【召回记忆】",
+      "score": 0.295,
+      "score_breakdown": {
+        "rrf": 0.125,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.105,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:lexical#6"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （听林大夫说，半信半疑）地窖里只放着普通药材"
+    },
+    {
+      "id": "rec_2f00cf87d5",
+      "kind": "record",
+      "owner": "主角",
+      "content": "听说城隍庙初一夜间有人接头",
+      "about": [
+        "城隍庙"
+      ],
+      "knowledge_source": "told",
+      "certainty": 0.7,
+      "block": "【召回记忆】",
+      "score": 0.22,
+      "score_breakdown": {
+        "rrf": 0.05,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.105,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "车道:recency#1"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （听小六子说，半信半疑）听说城隍庙初一夜间有人接头"
+    },
+    {
+      "id": "rec_3913c47a97",
+      "kind": "record",
+      "owner": "主角",
+      "content": "古井井沿刻着暗红符文",
+      "about": [
+        "古井",
+        "符文"
+      ],
+      "knowledge_source": "witnessed",
+      "certainty": 0.95,
+      "block": "【召回记忆】",
+      "score": 0.2075,
+      "score_breakdown": {
+        "rrf": 0.0,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.1425,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "基础候选"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （亲眼所见，确信）古井井沿刻着暗红符文"
+    },
+    {
+      "id": "fact_0e5fae56e4",
+      "kind": "world_fact",
+      "owner": "客观世界事实",
+      "content": "古井井沿刻着暗红符文",
+      "about": [
+        "古井",
+        "符文"
+      ],
+      "knowledge_source": "inferred",
+      "certainty": 0.9,
+      "block": "【召回记忆】",
+      "score": 0.205,
+      "score_breakdown": {
+        "rrf": 0.0,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.135,
+        "importance_bonus": 0.07,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "基础候选"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （已知事实）古井井沿刻着暗红符文"
+    },
+    {
+      "id": "rec_638128e476",
+      "kind": "record",
+      "owner": "主角",
+      "content": "古井昨夜开始发苦发黑",
+      "about": [
+        "古井",
+        "井水"
+      ],
+      "knowledge_source": "told",
+      "certainty": 0.7,
+      "block": "【召回记忆】",
+      "score": 0.17,
+      "score_breakdown": {
+        "rrf": 0.0,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.105,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "基础候选"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （听林大夫说，半信半疑）古井昨夜开始发苦发黑"
+    },
+    {
+      "id": "rec_c502a014d0",
+      "kind": "record",
+      "owner": "主角",
+      "content": "半夜有黑衣人来客栈打听古井",
+      "about": [
+        "黑衣人",
+        "古井"
+      ],
+      "knowledge_source": "told",
+      "certainty": 0.7,
+      "block": "【召回记忆】",
+      "score": 0.17,
+      "score_breakdown": {
+        "rrf": 0.0,
+        "about_bonus": 0.0,
+        "certainty_bonus": 0.105,
+        "importance_bonus": 0.065,
+        "rumor_penalty": 0.0
+      },
+      "reasons": [
+        "基础候选"
+      ],
+      "pinned": false,
+      "flagged_wrong": false,
+      "conflict_with": "",
+      "conflict_reason": "",
+      "injected": true,
+      "drop_reason": "",
+      "rendered_line": "- （听陈掌柜说，半信半疑）半夜有黑衣人来客栈打听古井"
+    }
+  ],
+  "skipped_counts": {
+    "not_known": 0
+  }
+}

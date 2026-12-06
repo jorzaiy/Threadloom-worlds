@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "fact_59c045511a",
+      "content": "药铺柜台后摆着一排朱砂药罐",
+      "about": [
+        "药铺",
+        "朱砂"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0001",
+          "role": "analysis",
+          "hash": "hash_1"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_de2b57b36f",
+      "content": "悦来客栈掌柜账本缺了两页",
+      "about": [
+        "悦来客栈",
+        "账本"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0004",
+          "role": "analysis",
+          "hash": "hash_4"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_0e5fae56e4",
+      "content": "古井井沿刻着暗红符文",
+      "about": [
+        "古井",
+        "符文"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0006",
+          "role": "analysis",
+          "hash": "hash_6"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_24f9ec9fef",
+      "content": "药铺旧账簿记录朱砂流向城隍庙",
+      "about": [
+        "账簿",
+        "朱砂",
+        "城隍庙"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0008",
+          "role": "analysis",
+          "hash": "hash_8"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_b2c2d92cbf",
+      "content": "林大夫袖中藏着地窖铜钥匙",
+      "about": [
+        "林大夫",
+        "铜钥匙",
+        "地窖"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0009",
+          "role": "analysis",
+          "hash": "hash_9"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_8c8d00fbbb",
+      "content": "地窖木门上挂着黄铜大锁",
+      "about": [
+        "地窖",
+        "铜锁"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0010",
+          "role": "analysis",
+          "hash": "hash_10"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_0d3eb3613c",
+      "content": "茶馆老板敲三下桌面示意货物已到",
+      "about": [
+        "茶馆",
+        "暗号"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0011",
+          "role": "analysis",
+          "hash": "hash_11"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_e0d358a322",
+      "content": "茶馆位于西街而非东街",
+      "about": [
+        "茶馆"
+      ],
+      "authority": "player_correction",
+      "source_refs": [
+        {
+          "turn_id": "turn-0012",
+          "role": "analysis",
+          "hash": "hash_12"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_9666a69936",
+      "content": "城隍庙后院石碑下有新翻泥土",
+      "about": [
+        "城隍庙",
+        "石碑"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0013",
+          "role": "analysis",
+          "hash": "hash_13"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_c61784b9e8",
+      "content": "捕快确认昨晚城隍庙后院曾有火光",
+      "about": [
+        "捕快",
+        "城隍庙"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0014",
+          "role": "analysis",
+          "hash": "hash_14_regen"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    },
+    {
+      "id": "fact_854074421b",
+      "content": "主角当面质问林大夫地窖与朱砂去向",
+      "about": [
+        "林大夫",
+        "地窖",
+        "朱砂"
+      ],
+      "authority": "inferred",
+      "source_refs": [
+        {
+          "turn_id": "turn-0015",
+          "role": "analysis",
+          "hash": "hash_15"
+        }
+      ],
+      "conflict_with": "",
+      "conflict_reason": ""
+    }
+  ]
+}
