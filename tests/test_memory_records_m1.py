@@ -538,12 +538,39 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     assert view == original_secrets
     assert '掌柜' not in view[0]['knowers']  # knowers 不含 owner
 
-    # 验证 /api/memory 返回的 state.secrets 保持兼容格式
+    # 验证 /api/memory 与 narrator 均以 state.json 的 secrets 为真源
     h = _Dummy()
     h._get_memory(None, {'session_id': [sid]})
     assert h.status == 200
     assert h.data['state']['secrets'] == original_secrets
     assert 'records_notices' in h.data
+
+    # 表单保存编辑后，/api/memory 与 narrator 看到的 secrets 一致
+    edited_secrets = [{
+        'content': '暗格里其实是一枚玉玺',
+        'owner': '掌柜',
+        'knowers': ['主角'],
+        'misbelief': {},
+        'suspects': {},
+    }]
+    h._post_memory_state(None, {
+        'session_id': sid,
+        'state': {**sm.load_simple_state(sid), 'secrets': edited_secrets},
+    })
+    assert h.status == 200
+    h._get_memory(None, {'session_id': [sid]})
+    assert h.data['state']['secrets'] == edited_secrets
+    mem_ctx = sm.build_memory_context(sid)
+    assert '暗格里其实是一枚玉玺' in mem_ctx['state_block']
+
+    # summarizer 删掉 secret 后，对应记录标为 inactive、不召回
+    mr.sync_state_secrets_to_records(sid, [], turn=2, reply_hash='h2')
+    secret_recs = [r for r in mr.load_records(sid) if r.get('origin') == 'secret']
+    assert secret_recs and all(r['active'] is False for r in secret_recs)
+    recall_after_del = mr.recall_memory_for_turn(
+        sid, query='暗格 密信', state={'onstage': ['掌柜'], 'location': '客栈'}, current_turn=3, baseline_facts=[],
+    )
+    assert not any(it['id'] in {r['id'] for r in secret_recs} for it in recall_after_del['injected_items'])
 
 
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):

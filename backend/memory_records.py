@@ -226,6 +226,7 @@ def _normalize_record(raw: dict) -> dict:
         'origin': str(raw.get('origin', '') or '').strip(),
         'secret_group_id': str(raw.get('secret_group_id', '') or '').strip(),
         'secret_role': str(raw.get('secret_role', '') or '').strip(),
+        'active': bool(raw.get('active', True)),
     }
 
 
@@ -685,10 +686,11 @@ def _sync_secrets_items(
     turn: int = 0,
     reply_hash: str = '',
     mark_migrated: bool = False,
+    deactivate_missing: bool = False,
 ) -> bool:
     """内部辅助：将 secrets 列表拆分/增量同步到 records + world_facts（按 turn_id 追加引用，不新建）。"""
     valid_secrets = [s for s in (secrets or []) if isinstance(s, dict) and str(s.get('content', '') or '').strip()]
-    if not valid_secrets:
+    if not valid_secrets and not deactivate_missing:
         return False
 
     source_refs = (
@@ -708,12 +710,16 @@ def _sync_secrets_items(
             if r.get('origin') == 'secret' and r.get('secret_role') in {'owner', 'knower'} and r.get('secret_group_id')
         }
         changed = False
+        active_group_ids: set[str] = set()
 
         def _upsert_secret_rec(rec_payload: dict) -> None:
             nonlocal changed
             rid = rec_payload['id']
             existing = rec_by_id.get(rid)
             if existing is not None:
+                if not existing.get('active', True):
+                    existing['active'] = True
+                    changed = True
                 if _append_source_refs_by_turn(existing, source_refs):
                     changed = True
                 return
@@ -727,6 +733,7 @@ def _sync_secrets_items(
             owner = canonical_owner(str(sec.get('owner', '') or '').strip())
             about = [owner] if owner else []
             group_id = existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
+            active_group_ids.add(group_id)
 
             # 真相本身 -> world_facts（已存在则按 turn_id 追加 ref）
             fid = make_fact_id('inferred', content, salt=group_id)
@@ -843,6 +850,13 @@ def _sync_secrets_items(
                     'secret_role': 'suspect',
                 })
 
+        if deactivate_missing:
+            for r in r_store['items']:
+                if r.get('origin') == 'secret' and r.get('secret_group_id') not in active_group_ids:
+                    if r.get('active', True):
+                        r['active'] = False
+                        changed = True
+
         if mark_migrated and not r_store.get('migrated_secrets'):
             r_store['migrated_secrets'] = True
             changed = True
@@ -884,8 +898,15 @@ def sync_state_secrets_to_records(
     turn: int = 0,
     reply_hash: str = '',
 ) -> bool:
-    """每轮从 state_after.secrets 做增量同步（按 content 去重，带当轮 source_refs）。"""
-    return _sync_secrets_items(session_id, secrets, turn=turn, reply_hash=reply_hash, mark_migrated=True)
+    """每轮从 state_after.secrets 做增量同步（按 turn_id 追加引用，已被 summarizer 删掉的标为 inactive）。"""
+    return _sync_secrets_items(
+        session_id,
+        secrets,
+        turn=turn,
+        reply_hash=reply_hash,
+        mark_migrated=True,
+        deactivate_missing=True,
+    )
 
 
 def render_secrets_view(session_id: str) -> list[dict]:
@@ -1564,6 +1585,8 @@ def recall_memory_for_turn(
 
     # 1. 过滤 records 候选池
     for rec in records:
+        if not rec.get('active', True):
+            continue
         owner = canonical_owner(rec.get('owner', ''))
         if rec.get('flagged_wrong'):
             trace_items.append({

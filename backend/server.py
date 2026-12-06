@@ -709,17 +709,13 @@ class Handler(BaseHTTPRequestHandler):
             is_records_enabled,
             load_records_store,
             records_path,
-            render_secrets_view,
         )
         clean_stale_regenerating_flags(session_id)
         big_every, super_every = _memory_thresholds()
         state = load_simple_state(session_id)
         records_notices = []
         if is_records_enabled() and records_path(session_id).exists():
-            r_store = load_records_store(session_id)
-            if r_store.get('migrated_secrets'):
-                state = {**state, 'secrets': render_secrets_view(session_id)}
-            records_notices = r_store.get('notices', [])
+            records_notices = load_records_store(session_id).get('notices', [])
         turn_summaries = load_turn_summaries(session_id)
         big_summaries = load_big_summaries(session_id)
         super_summaries = load_super_summaries(session_id)
