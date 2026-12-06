@@ -159,33 +159,49 @@ def test_pinned_over_quota_writes_quota_pinned_and_sequential_budget_truncation(
     assert trace_by_id['pin_lo']['injected'] is False
     assert trace_by_id['pin_lo']['drop_reason'] == 'quota_pinned'
 
-    # 即使 4 轮原文仍超总预算时，依次截断 召回 -> 近期小结 -> 阶段记忆（含超级总结）
+    # 即使 4 轮原文仍超总预算时，依次截断 召回（按条目从低分到高分删，保留开头说明与分组标题）-> 近期小结 -> 阶段记忆
     history = []
     for i in range(1, 5):
         history.append({'role': 'user', 'content': f'第{i}轮：' + '行动' * 50})
         history.append({'role': 'assistant', 'content': f'第{i}轮：' + '正文' * 100, 'completion_status': 'complete'})
-    inj_trace = [{'id': 'rec_x', 'content': '召回条目A', 'injected': True, 'drop_reason': ''}]
+    inj_trace = [
+        {'id': 'rec_lo', 'content': '低分召回条目', 'injected': True, 'drop_reason': ''},
+        {'id': 'rec_hi', 'content': '高分召回条目', 'injected': True, 'drop_reason': ''},
+    ]
+    recall_entries = [
+        {'id': 'rec_lo', 'owner': '主角', 'line': '- 低分召回条目' + '很长' * 400, 'score': 0.2, 'pinned': False},
+        {'id': 'rec_hi', 'owner': '主角', 'line': '- 高分召回条目', 'score': 0.9, 'pinned': False},
+    ]
+    recall_header = '以下为各在场角色的主观记忆：'
     ctx = {
         'runtime_rules': '规则',
         'character_core': {'name': '测试'},
         'active_preset': {'reply_rules': []},
         'memory_context': {
-            'super_summary_block': '\n'.join(f'超级第{i}段' * 40 for i in range(1, 80)),
+            'super_summary_block': '超级总结' * 500,
             'big_summary_block': '大总结内容',
-            'turn_summary_block': '\n'.join(f'第{i}轮小结' * 20 for i in range(1, 20)),
-            'recall_memory_block': '### 主角\n- 召回条目A',
+            'turn_summary_block': '第1轮小结',
+            'recall_header': recall_header,
+            'recall_entries': recall_entries,
+            'recall_memory_block': mr.render_recall_block(recall_header, recall_entries),
             'injection_trace': inj_trace,
             'state_block': '地点：古井',
         },
         'recent_history': history,
         'recent_full_prose_turns': 4,
-        'total_prompt_chars': 9500,
+        'total_prompt_chars': 8000,
         'scene_facts': {'location': '古井', 'onstage_npcs': []},
     }
     sys_prompt, _ = build_narrator_input(ctx, '查看古井')
-    assert '【召回记忆】' not in sys_prompt
+    # 低分条目被按 id 剔除并回写 trace，高分条目与开头说明+分组标题保留
+    assert '【召回记忆】' in sys_prompt
+    assert recall_header in sys_prompt
+    assert '### 主角' in sys_prompt
+    assert '高分召回条目' in sys_prompt
+    assert '低分召回条目' not in sys_prompt
     assert inj_trace[0]['injected'] is False
     assert inj_trace[0]['drop_reason'] == 'quota_total_budget'
+    assert inj_trace[1]['injected'] is True
 
 
 def test_world_fact_recency_uses_source_refs_and_skips_fixed_layer(tmp_path, monkeypatch):

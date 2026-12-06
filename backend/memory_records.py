@@ -1820,24 +1820,40 @@ def recall_memory_for_turn(
                 save_records_store(session_id, r_store)
 
     # 7. 按人分组渲染
-    groups: dict[str, list[str]] = {}
-    for entry in injected:
-        grp = entry['owner']
-        groups.setdefault(grp, []).append(entry['rendered_line'])
-
-    lines = [header_intro]
-    for grp, grp_lines in groups.items():
-        lines.append(f'### {grp}')
-        lines.extend(grp_lines)
-
-    recall_block = '\n'.join(lines) if injected else ''
+    recall_entries = [
+        {
+            'id': e['id'],
+            'owner': e['owner'],
+            'line': e['rendered_line'],
+            'score': e['score'],
+            'pinned': e['pinned_active'],
+        }
+        for e in injected
+    ]
+    recall_block = render_recall_block(header_intro, recall_entries)
     return {
         'recall_block': recall_block,
+        'recall_header': header_intro,
+        'recall_entries': recall_entries,
         'injected_items': [{k: v for k, v in e.items() if k not in {'item', 'pinned_active', 'rendered_line'}} for e in injected],
         'injection_trace': trace_items,
         'skipped_counts': {'not_known': not_known_count},
         'char_count': len(recall_block),
     }
+
+
+def render_recall_block(header_intro: str, entries: list[dict]) -> str:
+    """将保留的召回条目按人分组渲染为【召回记忆】正文。"""
+    if not entries:
+        return ''
+    groups: dict[str, list[str]] = {}
+    for entry in entries:
+        groups.setdefault(str(entry.get('owner', '') or '未知'), []).append(str(entry.get('line', '') or ''))
+    lines = [header_intro] if header_intro else []
+    for grp, grp_lines in groups.items():
+        lines.append(f'### {grp}')
+        lines.extend(grp_lines)
+    return '\n'.join(lines)
 
 
 # ---------------------------------------------------------------------------

@@ -988,12 +988,42 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
                 system_prompt = '\n\n'.join(b for b in blocks if b)
                 return content
 
-            new_recall = _trim_block(recall_block_idx, '【召回记忆】', recall_block)
-            if new_recall != recall_block and isinstance(mem_ctx.get('injection_trace'), list):
-                for tr in mem_ctx['injection_trace']:
-                    if tr.get('injected') and tr.get('content', '') not in new_recall:
-                        tr['injected'] = False
-                        tr['drop_reason'] = 'quota_total_budget'
+            recall_entries = mem_ctx.get('recall_entries')
+            recall_header = str(mem_ctx.get('recall_header', '') or '')
+            if isinstance(recall_entries, list) and recall_entries and recall_block_idx is not None:
+                try:
+                    from memory_records import render_recall_block
+                except ImportError:
+                    from .memory_records import render_recall_block
+                remaining = list(recall_entries)
+                drop_order = sorted(
+                    range(len(remaining)),
+                    key=lambda i: (1 if remaining[i].get('pinned') else 0, float(remaining[i].get('score', 0.0) or 0.0)),
+                )
+                dropped_ids: set[str] = set()
+                for drop_pos in drop_order:
+                    if len(system_prompt) <= budget_limit:
+                        break
+                    victim = remaining[drop_pos]
+                    if victim.get('id'):
+                        dropped_ids.add(str(victim['id']))
+                    remaining[drop_pos] = None  # type: ignore[assignment]
+                    kept = [e for e in remaining if e is not None]
+                    new_body = render_recall_block(recall_header, kept)
+                    blocks[recall_block_idx] = f'【召回记忆】\n{new_body}' if new_body else ''
+                    system_prompt = '\n\n'.join(b for b in blocks if b)
+                if dropped_ids and isinstance(mem_ctx.get('injection_trace'), list):
+                    for tr in mem_ctx['injection_trace']:
+                        if str(tr.get('id', '') or '') in dropped_ids:
+                            tr['injected'] = False
+                            tr['drop_reason'] = 'quota_total_budget'
+            else:
+                new_recall = _trim_block(recall_block_idx, '【召回记忆】', recall_block)
+                if not new_recall and isinstance(mem_ctx.get('injection_trace'), list):
+                    for tr in mem_ctx['injection_trace']:
+                        if tr.get('injected'):
+                            tr['injected'] = False
+                            tr['drop_reason'] = 'quota_total_budget'
             _trim_block(turn_summary_block_idx, '【近期逐轮小结】', turn_summary_block)
             _trim_block(big_block_idx, '【阶段记忆·大总结】', big_block)
             _trim_block(super_block_idx, '【长期记忆·超级总结】', super_block)
