@@ -971,3 +971,101 @@ def ingest_turn_extraction(
         save_records_store(session_id, r_store)
 
     return stats
+
+
+# ---------------------------------------------------------------------------
+# M2: source_refs 回滚清理
+# ---------------------------------------------------------------------------
+
+def _ref_turn_number(ref: dict) -> int | None:
+    if not isinstance(ref, dict):
+        return None
+    tid = str(ref.get('turn_id', '') or '').strip()
+    m = re.match(r'^turn-(\d+)$', tid)
+    if m:
+        return int(m.group(1))
+    if tid.isdigit():
+        return int(tid)
+    return None
+
+
+def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
+    """回滚/删除 turn >= 指定轮次时，清理 records.json 与 world_facts.json。
+
+    - source_refs 仅指向被删轮次的记录/事实 → 删除
+    - 有多个来源的 → 只摘掉被删轮次的引用
+    - 被置顶或标错过的记录若因此被删 → 在 notices 留一条提示，不静默消失
+    """
+    cutoff = int(turn or 0)
+    if cutoff <= 0:
+        return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+
+    r_path = records_path(session_id)
+    f_path = world_facts_path(session_id)
+    if not r_path.exists() and not f_path.exists():
+        return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+
+    summary = {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+
+    with _RECORDS_LOCK:
+        if r_path.exists():
+            r_store = load_records_store(session_id)
+            kept_records: list[dict] = []
+            for rec in r_store['items']:
+                refs = list(rec.get('source_refs') or [])
+                if not refs:
+                    kept_records.append(rec)
+                    continue
+                remaining = [r for r in refs if (_ref_turn_number(r) or 0) < cutoff]
+                if len(remaining) == len(refs):
+                    kept_records.append(rec)
+                elif remaining:
+                    rec['source_refs'] = remaining
+                    kept_records.append(rec)
+                    summary['records_detached'] += 1
+                else:
+                    summary['records_deleted'] += 1
+                    if rec.get('pinned') or rec.get('flagged_wrong'):
+                        tags = []
+                        if rec.get('pinned'):
+                            tags.append('置顶')
+                        if rec.get('flagged_wrong'):
+                            tags.append('标错')
+                        tag_str = '/'.join(tags)
+                        r_store['notices'].append({
+                            'type': 'pinned_or_flagged_deleted',
+                            'turn': cutoff,
+                            'record_id': rec['id'],
+                            'owner': rec['owner'],
+                            'content': rec['content'],
+                            'was_pinned': bool(rec.get('pinned')),
+                            'was_flagged_wrong': bool(rec.get('flagged_wrong')),
+                            'message': f"第 {cutoff} 轮回滚/删除导致已{tag_str}的记忆被移除：{rec['content']}",
+                            'timestamp': int(time.time() * 1000),
+                        })
+                        summary['notices_added'] += 1
+            r_store['items'] = kept_records
+            r_store['notices'] = r_store['notices'][-50:]
+            save_records_store(session_id, r_store)
+
+        if f_path.exists():
+            f_store = load_world_facts_store(session_id)
+            kept_facts: list[dict] = []
+            for fact in f_store['items']:
+                refs = list(fact.get('source_refs') or [])
+                if not refs:
+                    kept_facts.append(fact)
+                    continue
+                remaining = [r for r in refs if (_ref_turn_number(r) or 0) < cutoff]
+                if len(remaining) == len(refs):
+                    kept_facts.append(fact)
+                elif remaining:
+                    fact['source_refs'] = remaining
+                    kept_facts.append(fact)
+                    summary['facts_detached'] += 1
+                else:
+                    summary['facts_deleted'] += 1
+            f_store['items'] = kept_facts
+            save_world_facts_store(session_id, f_store)
+
+    return summary

@@ -264,6 +264,15 @@ def _snapshot_artifacts(session_id: str, history: list, meta: dict) -> dict:
         'turn_summaries': load_turn_summaries(session_id),
         'big_summaries': load_big_summaries(session_id),
     }
+    memory_dir = paths.get('memory_dir')
+    if memory_dir:
+        mem_dir = Path(memory_dir)
+        rec_p = mem_dir / 'records.json'
+        wf_p = mem_dir / 'world_facts.json'
+        snap['records_exists'] = rec_p.exists()
+        snap['records_text'] = rec_p.read_text(encoding='utf-8') if rec_p.exists() else ''
+        snap['world_facts_exists'] = wf_p.exists()
+        snap['world_facts_text'] = wf_p.read_text(encoding='utf-8') if wf_p.exists() else ''
     snap.update(_factlog_snapshot(session_id))
     return snap
 
@@ -295,6 +304,19 @@ def _restore_artifacts(session_id: str, snapshot: dict) -> None:
     elif keeper_archive.exists():
         keeper_archive.unlink()
     _factlog_restore(session_id, snapshot)
+    memory_dir = session_paths(session_id).get('memory_dir')
+    if memory_dir and 'records_exists' in snapshot:
+        mem_dir = Path(memory_dir)
+        rec_p = mem_dir / 'records.json'
+        wf_p = mem_dir / 'world_facts.json'
+        if snapshot.get('records_exists'):
+            atomic_write_text(rec_p, str(snapshot.get('records_text', '') or ''), encoding='utf-8')
+        elif rec_p.exists():
+            rec_p.unlink()
+        if snapshot.get('world_facts_exists'):
+            atomic_write_text(wf_p, str(snapshot.get('world_facts_text', '') or ''), encoding='utf-8')
+        elif wf_p.exists():
+            wf_p.unlink()
 
 
 def regenerate_last_partial(session_id: str, *, allow_complete: bool = False) -> dict:

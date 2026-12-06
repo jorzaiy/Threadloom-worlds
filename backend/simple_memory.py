@@ -30,6 +30,7 @@ try:
     )
     from runtime_store import load_history_turn_pair
     from memory_records import (
+        cleanup_records_from_turn,
         ingest_turn_extraction,
         is_records_enabled,
         migrate_secrets_if_needed,
@@ -49,6 +50,7 @@ except ImportError:
     )
     from .runtime_store import load_history_turn_pair
     from .memory_records import (
+        cleanup_records_from_turn,
         ingest_turn_extraction,
         is_records_enabled,
         migrate_secrets_if_needed,
@@ -152,11 +154,16 @@ def upsert_turn_summary(session_id: str, record: dict) -> None:
 
 
 def delete_turn_summaries_from(session_id: str, turn: int) -> None:
-    """删除 turn >= 指定值的小结。"""
+    """删除 turn >= 指定值的小结，并在启用主观记录时同步清理 source_refs。"""
     with _MEMORY_LOCK:
         items = load_turn_summaries(session_id)
         filtered = [it for it in items if int(it.get('turn', 0) or 0) < turn]
         save_turn_summaries(session_id, filtered)
+    if is_records_enabled():
+        try:
+            cleanup_records_from_turn(session_id, turn)
+        except Exception:
+            logger.exception('Failed to cleanup records from turn %d', turn)
 
 
 def load_big_summaries(session_id: str) -> list[dict]:
