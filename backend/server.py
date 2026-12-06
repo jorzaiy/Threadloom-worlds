@@ -1188,6 +1188,9 @@ class Handler(BaseHTTPRequestHandler):
             target['status'] = 'pending'
             target['retry_count'] = 0
             upsert_turn_summary(session_id, target)
+            from memory_records import cleanup_records_for_turn, is_records_enabled
+            if is_records_enabled():
+                cleanup_records_for_turn(session_id, turn)
 
         # 重新生成旧轮次时不更新 _LATEST_ARBITER，避免冲掉最新轮次的裁定结果
         enqueue_after_turn(session_id, turn, update_arbiter=False)

@@ -104,3 +104,45 @@ def test_rollback_leaves_notice_when_pinned_or_flagged_record_deleted(tmp_path, 
     messages = '\n'.join(n['message'] for n in notices)
     assert '暗室里有一面铜镜' in messages
     assert '桌上有假账本' in messages
+
+
+def test_cleanup_records_for_turn_exact_only_and_regen_endpoint(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm2_exact_turn'
+
+    for t, text in [(1, '第1轮事实'), (2, '第2轮事实'), (3, '第3轮事实')]:
+        mr.ingest_turn_extraction(
+            sid, t,
+            state={'onstage': ['林大夫']},
+            parsed={'facts': [{'content': text, 'about': ['药铺']}]},
+            reply_hash=f'h{t}',
+            baseline_facts=[],
+        )
+
+    # 只清理第 2 轮，第 1、3 轮必须完整保留
+    mr.cleanup_records_for_turn(sid, 2)
+    fact_contents = {f['content'] for f in mr.load_world_facts(sid)}
+    assert fact_contents == {'第1轮事实', '第3轮事实'}
+
+    # 再通过 /api/memory/turn-summary/regenerate 验证第 3 轮清理
+    sm.upsert_turn_summary(sid, {'turn': 3, 'turn_id': 'turn-0003', 'status': 'ok', 'summary': 's3'})
+    from server import Handler
+
+    class _Dummy(Handler):
+        def __init__(self):
+            self.headers = {'Authorization': 'Bearer t'}
+            self.client_address = ('127.0.0.1', 8000)
+            self.status = None
+            self.data = None
+        def _resolve_scoped_session(self, raw, allow_missing=False):
+            return raw or sid
+        def _send(self, status, payload):
+            self.status = status
+            self.data = payload
+            return payload
+
+    monkeypatch.setattr('simple_memory.enqueue_after_turn', lambda *a, **kw: None)
+    h = _Dummy()
+    h._post_memory_turn_summary_regenerate(None, {'session_id': sid, 'turn': 3})
+    assert h.status == 200
+    assert {f['content'] for f in mr.load_world_facts(sid)} == {'第1轮事实'}

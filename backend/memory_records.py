@@ -1329,14 +1329,9 @@ def _ref_turn_number(ref: dict) -> int | None:
     return None
 
 
-def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
-    """回滚/删除 turn >= 指定轮次时，清理 records.json 与 world_facts.json。
-
-    - source_refs 仅指向被删轮次的记录/事实 → 删除
-    - 有多个来源的 → 只摘掉被删轮次的引用
-    - 被置顶或标错过的记录若因此被删 → 在 notices 留一条提示，不静默消失
-    """
-    cutoff = int(turn or 0)
+def _cleanup_records_matching(session_id: str, target_turn: int, *, exact_only: bool = False) -> dict:
+    """内部共享清理：exact_only=False 时清理 >= target_turn，True 时只清理 == target_turn。"""
+    cutoff = int(target_turn or 0)
     if cutoff <= 0:
         return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
 
@@ -1344,6 +1339,10 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
     f_path = world_facts_path(session_id)
     if not r_path.exists() and not f_path.exists():
         return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+
+    def _is_removed(ref: dict) -> bool:
+        t = _ref_turn_number(ref) or 0
+        return (t == cutoff) if exact_only else (t >= cutoff)
 
     summary = {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
 
@@ -1356,7 +1355,7 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
                 if not refs:
                     kept_records.append(rec)
                     continue
-                remaining = [r for r in refs if (_ref_turn_number(r) or 0) < cutoff]
+                remaining = [r for r in refs if not _is_removed(r)]
                 if len(remaining) == len(refs):
                     kept_records.append(rec)
                 elif remaining:
@@ -1372,6 +1371,7 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
                         if rec.get('flagged_wrong'):
                             tags.append('标错')
                         tag_str = '/'.join(tags)
+                        action_label = '重生成' if exact_only else '回滚/删除'
                         r_store['notices'].append({
                             'type': 'pinned_or_flagged_deleted',
                             'turn': cutoff,
@@ -1380,7 +1380,7 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
                             'content': rec['content'],
                             'was_pinned': bool(rec.get('pinned')),
                             'was_flagged_wrong': bool(rec.get('flagged_wrong')),
-                            'message': f"第 {cutoff} 轮回滚/删除导致已{tag_str}的记忆被移除：{rec['content']}",
+                            'message': f"第 {cutoff} 轮{action_label}导致已{tag_str}的记忆被移除：{rec['content']}",
                             'timestamp': int(time.time() * 1000),
                         })
                         summary['notices_added'] += 1
@@ -1396,7 +1396,7 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
                 if not refs:
                     kept_facts.append(fact)
                     continue
-                remaining = [r for r in refs if (_ref_turn_number(r) or 0) < cutoff]
+                remaining = [r for r in refs if not _is_removed(r)]
                 if len(remaining) == len(refs):
                     kept_facts.append(fact)
                 elif remaining:
@@ -1409,6 +1409,16 @@ def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
             save_world_facts_store(session_id, f_store)
 
     return summary
+
+
+def cleanup_records_from_turn(session_id: str, turn: int) -> dict:
+    """回滚/删除 turn >= 指定轮次时，清理 records.json 与 world_facts.json。"""
+    return _cleanup_records_matching(session_id, turn, exact_only=False)
+
+
+def cleanup_records_for_turn(session_id: str, turn: int) -> dict:
+    """单轮小结重新生成前，仅清理 source_refs 恰好指向 turn == 指定轮次的记录。"""
+    return _cleanup_records_matching(session_id, turn, exact_only=True)
 
 
 # ---------------------------------------------------------------------------
