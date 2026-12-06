@@ -12,7 +12,7 @@ import simple_memory as sm
 from server import Handler
 
 
-def _patch_env(monkeypatch, tmp_path, *, records_enabled=True):
+def _patch_env(monkeypatch, tmp_path, *, records_enabled=True, conflict_downgrade=False):
     def _fake_resolve(sid, create=False):
         d = tmp_path / sid
         if create:
@@ -22,7 +22,10 @@ def _patch_env(monkeypatch, tmp_path, *, records_enabled=True):
     monkeypatch.setattr('memory_records.resolve_session_dir', _fake_resolve)
     monkeypatch.setattr('simple_memory.resolve_session_dir', _fake_resolve)
     monkeypatch.setattr('runtime_store.resolve_session_dir', _fake_resolve)
-    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': records_enabled}})
+    monkeypatch.setattr(
+        'memory_records.load_runtime_config',
+        lambda: {'memory': {'records_enabled': records_enabled, 'conflict_downgrade': conflict_downgrade}},
+    )
     monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
 
 
@@ -139,14 +142,36 @@ def test_lying_modeling_via_speaker_believes_and_known_opposite(tmp_path, monkey
         assert lr['told_by'] == '林大夫'
 
 
-def test_authority_conflict_adjudication(tmp_path, monkeypatch):
-    _patch_env(monkeypatch, tmp_path, records_enabled=True)
-    sid = 'm1_authority'
-
+def test_authority_conflict_mark_only_by_default_and_downgrade_when_enabled(tmp_path, monkeypatch):
+    # 1. 默认 conflict_downgrade=False：只标记冲突，写入照常
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, conflict_downgrade=False)
+    sid_mark = 'm1_authority_mark'
     baseline = [
         {'id': 'fact_card_1', 'content': '林大夫是青石镇土生土长的医师', 'about': ['林大夫'], 'authority': 'card', 'source_refs': []},
         {'id': 'fact_lb_1', 'content': '镇东古井井水有毒', 'about': ['古井', '井水'], 'authority': 'lorebook', 'source_refs': []},
     ]
+    stats_mark = mr.ingest_turn_extraction(
+        sid_mark, 1,
+        state={'onstage': ['林大夫']},
+        parsed={
+            'facts': [{'content': '镇东古井井水没有毒', 'about': ['古井', '井水']}],
+            'told': [{'speaker': '林大夫', 'listener': '主角', 'content': '镇东古井井水没有毒', 'about': ['古井', '井水'], 'speaker_believes': True}],
+            'corrections': [{'content': '林大夫不是青石镇土生土长的医师', 'about': ['林大夫']}],
+        },
+        reply_hash='h1',
+        baseline_facts=baseline,
+    )
+    assert stats_mark['facts_written'] == 1
+    assert stats_mark['corrections_written'] == 1
+    facts_mark = mr.load_world_facts(sid_mark)
+    assert any(f['content'] == '镇东古井井水没有毒' and f['conflict_with'] == '镇东古井井水有毒' and f['conflict_reason'] for f in facts_mark)
+    recs_mark = mr.load_records(sid_mark)
+    assert any(r['knowledge_source'] == 'told' and r['conflict_with'] == '镇东古井井水有毒' for r in recs_mark)
+    assert len(mr.load_records_store(sid_mark)['notices']) >= 2
+
+    # 2. 开启 conflict_downgrade=True：降级为 false_belief 并拦截高权威冲突
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, conflict_downgrade=True)
+    sid = 'm1_authority_downgrade'
 
     stats = mr.ingest_turn_extraction(
         sid, 1,
@@ -185,8 +210,28 @@ def test_authority_conflict_adjudication(tmp_path, monkeypatch):
 
     # 与 card 冲突的玩家纠正留有面板提示
     notices = mr.load_records_store(sid)['notices']
-    assert len(notices) == 1
-    assert notices[0]['type'] == 'correction_card_conflict'
+    assert any(n['type'] == 'correction_card_conflict' for n in notices)
+
+
+def test_long_lorebook_false_positives_from_real_session_do_not_conflict():
+    lorebook_text = (
+        '背景：修仙世界。九幽大陆分为四大阵营：修仙界，人界，妖界，魔界。\n'
+        '【四大阵营概况】\n'
+        '1修仙界：有若干宗门；万宝商会（最大的拍卖行。秘密：可贩卖炉鼎）\n'
+        '最强的四大宗门（由高到低）：玄幽宗→青云山→碧海阁→合欢门。\n'
+        '玄幽宗：弟子最多，道法最多，没有外门弟子不会轻易下山，不存在凡人可直接入门。'
+    )
+    baseline = [
+        {'id': f'fact_lb_{i}', 'content': sent, 'about': ['青云宗', '灵根'], 'authority': 'lorebook', 'source_refs': []}
+        for i, sent in enumerate(mr._split_sentences(lorebook_text))
+    ]
+    non_conflicting_samples = [
+        ('仙师建议其去青云宗试试，说可以知道自己灵根', ['阿砚']),
+        ('阿砚将踢开的石子放归树根，承认仙师说‘江湖骗子’的评语像骗子；自述攒不起青云宗报名费，却记住仙师说能测灵根的话，反问仙师为何不去青云宗。', ['阿砚', '陆小环']),
+        ('陆小环与阿砚转至野山坡，阿砚指出坡顶断根与老槐树干长裂口；陆小环将灵力丝铺向坡背，察觉阿砚有灵根却不通修炼。', ['陆小环', '阿砚']),
+    ]
+    for text, about in non_conflicting_samples:
+        assert mr.find_higher_authority_conflict(text, about, 'inferred', [], baseline_facts=baseline) is None
 
 
 def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):

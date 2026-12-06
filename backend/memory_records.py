@@ -93,6 +93,16 @@ def is_records_enabled() -> bool:
         return False
 
 
+def is_conflict_downgrade_enabled() -> bool:
+    """读取 config 中的 memory.conflict_downgrade 开关，默认 False（只标记不降级）。"""
+    try:
+        cfg = load_runtime_config() or {}
+        mem = cfg.get('memory', {}) or {}
+        return bool(mem.get('conflict_downgrade', False))
+    except Exception:
+        return False
+
+
 def _memory_dir(session_id: str) -> Path:
     d = resolve_session_dir(session_id, create=True) / 'memory'
     d.mkdir(parents=True, exist_ok=True)
@@ -196,6 +206,8 @@ def _normalize_record(raw: dict) -> dict:
         'pinned': bool(raw.get('pinned', False)),
         'pin_when_present': bool(raw.get('pin_when_present', False)),
         'flagged_wrong': bool(raw.get('flagged_wrong', False)),
+        'conflict_with': str(raw.get('conflict_with', '') or '').strip(),
+        'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
     }
 
 
@@ -209,6 +221,8 @@ def _normalize_world_fact(raw: dict) -> dict:
         'about': _normalize_about(raw.get('about', [])),
         'authority': auth,
         'source_refs': list(raw.get('source_refs', []) or []),
+        'conflict_with': str(raw.get('conflict_with', '') or '').strip(),
+        'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
     }
 
 
@@ -315,46 +329,92 @@ def _has_negation_marker(text: str) -> bool:
     return any(tok in text for tok in _NEGATION_TOKENS)
 
 
-def is_conflicting_content(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> bool:
-    """基于同一 about 下的关键词否定/反义对做简单冲突判定。"""
+def _split_sentences(text: str) -> list[str]:
+    """将长条目切分为独立句子，避免长段落内无关否定词造成误判。"""
+    try:
+        try:
+            from world_builder import _split_lore_blocks
+        except ImportError:
+            from .world_builder import _split_lore_blocks
+        blocks = [blk_text for _, blk_text in _split_lore_blocks(text)]
+    except Exception:
+        blocks = [str(text or '')]
+
+    sentences: list[str] = []
+    for blk in blocks:
+        for part in re.split(r'(?<=[。！？!?；;\n])|(?<=\.)\s*', str(blk or '')):
+            s = part.strip()
+            if len(s) >= 4:
+                sentences.append(s)
+    return sentences
+
+
+def _negated_targets(text: str) -> list[tuple[str, str]]:
+    """提取否定词及其后紧邻的被否定片段（最多 10 字）。"""
+    out: list[tuple[str, str]] = []
+    for tok in _NEGATION_TOKENS:
+        start = 0
+        while True:
+            idx = text.find(tok, start)
+            if idx < 0:
+                break
+            tail = re.split(r'[，。！？、；：“”"\'（）()\s]', text[idx + len(tok):], maxsplit=1)[0][:10]
+            if tail:
+                out.append((tok, tail))
+            start = idx + len(tok)
+    return out
+
+
+def detect_conflict_detail(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> str:
+    """精确冲突判定：要求核心重叠度高、否定词仅出现在一方且否定的对象正是重叠部分。
+
+    返回命中的理由字符串；无冲突返回空字符串。
+    """
     a = str(text_a or '').strip()
     b = str(text_b or '').strip()
     if not a or not b or a == b:
-        return False
+        return ''
 
     set_a = {x.strip() for x in (about_a or []) if str(x or '').strip()}
     set_b = {x.strip() for x in (about_b or []) if str(x or '').strip()}
-    if set_a and set_b:
-        if not (set_a & set_b):
-            return False
-    else:
-        # 至少有一个未标 about 时，要求两句有明显实体/词组重叠
-        overlap = _extract_cjk_bigrams(_strip_negations(a)) & _extract_cjk_bigrams(_strip_negations(b))
-        if len(overlap) < 2:
-            return False
+    if set_a and set_b and not (set_a & set_b):
+        return ''
+
+    stem_a = _extract_cjk_bigrams(_strip_negations(a))
+    stem_b = _extract_cjk_bigrams(_strip_negations(b))
+    if not stem_a or not stem_b:
+        return ''
+    inter = stem_a & stem_b
+    min_len = min(len(stem_a), len(stem_b))
+    overlap_ratio = len(inter) / min_len if min_len else 0.0
+    if len(inter) < 2 or overlap_ratio < 0.45:
+        return ''
 
     # 1. 反义词对检测
     for pos, neg in _ANTONYM_PAIRS:
         if (pos in a and neg in b and pos not in b) or (pos in b and neg in a and pos not in a):
-            # 确认去除反义词后核心主题高度重叠
-            stem_a = _extract_cjk_bigrams(_strip_negations(a.replace(pos, '').replace(neg, '')))
-            stem_b = _extract_cjk_bigrams(_strip_negations(b.replace(pos, '').replace(neg, '')))
-            if stem_a and stem_b and (len(stem_a & stem_b) >= 1 or (set_a & set_b)):
-                return True
+            core_a = _extract_cjk_bigrams(_strip_negations(a.replace(pos, '').replace(neg, '')))
+            core_b = _extract_cjk_bigrams(_strip_negations(b.replace(pos, '').replace(neg, '')))
+            if len(core_a & core_b) >= 2:
+                return f'反义词对({pos}/{neg})'
 
-    # 2. 否定极性相反 + 去除否定词后核心词重叠
-    neg_a = _has_negation_marker(a)
-    neg_b = _has_negation_marker(b)
-    if neg_a != neg_b:
-        stem_a = _extract_cjk_bigrams(_strip_negations(a))
-        stem_b = _extract_cjk_bigrams(_strip_negations(b))
-        if stem_a and stem_b:
-            union = len(stem_a | stem_b)
-            inter = len(stem_a & stem_b)
-            if union > 0 and (inter / union >= 0.4 or inter >= 3):
-                return True
+    # 2. 否定词仅出现在一方，且否定词后的目标片段与另一方重叠
+    neg_a = _negated_targets(a)
+    neg_b = _negated_targets(b)
+    if bool(neg_a) != bool(neg_b):
+        neg_list = neg_a if neg_a else neg_b
+        other_text = b if neg_a else a
+        other_bigrams = _extract_cjk_bigrams(other_text)
+        for tok, target in neg_list:
+            t_bigrams = _extract_cjk_bigrams(target)
+            if (t_bigrams and (t_bigrams & other_bigrams)) or (len(target) == 1 and target in other_text):
+                return f'否定词({tok})作用于重叠片段({target})'
 
-    return False
+    return ''
+
+
+def is_conflicting_content(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> bool:
+    return bool(detect_conflict_detail(text_a, text_b, about_a, about_b))
 
 
 def load_baseline_authority_facts(source_root: Path | None = None) -> list[dict]:
@@ -386,17 +446,19 @@ def load_baseline_authority_facts(source_root: Path | None = None) -> list[dict]
                             auth = 'lorebook'
                         else:
                             continue
-                        out.append({
-                            'id': f'fact_wb_{_short_hash(sec_name + ":" + text)}',
-                            'content': text,
-                            'about': [str(entry.get('title', '') or '').strip()] if entry.get('title') else [],
-                            'authority': auth,
-                            'source_refs': [],
-                        })
+                        about_wb = [str(entry.get('title', '') or '').strip()] if entry.get('title') else []
+                        for s_idx, sent in enumerate(_split_sentences(text)):
+                            out.append({
+                                'id': f'fact_wb_{_short_hash(sec_name + ":" + str(s_idx) + ":" + sent)}',
+                                'content': sent,
+                                'about': about_wb,
+                                'authority': auth,
+                                'source_refs': [],
+                            })
         except Exception:
             logger.debug('Failed to read world-bible.json for authority baseline', exc_info=True)
 
-    # 2. lorebook.json 中 enabled 条目
+    # 2. lorebook.json 中 enabled 条目（按句切分）
     lb_path = root / 'lorebook.json'
     if lb_path.exists():
         try:
@@ -411,15 +473,38 @@ def load_baseline_authority_facts(source_root: Path | None = None) -> list[dict]
                 if not content:
                     continue
                 keys = [str(k).strip() for k in (entry.get('keys') or []) if str(k).strip()]
-                out.append({
-                    'id': f'fact_lb_{_short_hash(content)}',
-                    'content': content,
-                    'about': keys[:6],
-                    'authority': 'lorebook',
-                    'source_refs': [],
-                })
+                for s_idx, sent in enumerate(_split_sentences(content)):
+                    out.append({
+                        'id': f'fact_lb_{_short_hash(str(s_idx) + ":" + sent)}',
+                        'content': sent,
+                        'about': keys[:6],
+                        'authority': 'lorebook',
+                        'source_refs': [],
+                    })
         except Exception:
             logger.debug('Failed to read lorebook.json for authority baseline', exc_info=True)
+
+    # 3. character-data.json（角色卡文本，按句切分）
+    cd_path = root / 'character-data.json'
+    if cd_path.exists():
+        try:
+            cd = json.loads(cd_path.read_text(encoding='utf-8'))
+            if isinstance(cd, dict):
+                card_name = str(cd.get('name', '') or '').strip()
+                card_about = [card_name] if card_name else []
+                for field in ('description', 'personality', 'scenario', 'world_rules'):
+                    val = cd.get(field)
+                    raw_text = '\n'.join(str(x) for x in val) if isinstance(val, list) else str(val or '')
+                    for s_idx, sent in enumerate(_split_sentences(raw_text)):
+                        out.append({
+                            'id': f'fact_cd_{_short_hash(field + ":" + str(s_idx) + ":" + sent)}',
+                            'content': sent,
+                            'about': card_about,
+                            'authority': 'card',
+                            'source_refs': [],
+                        })
+        except Exception:
+            logger.debug('Failed to read character-data.json for authority baseline', exc_info=True)
 
     return out
 
@@ -431,14 +516,15 @@ def find_higher_authority_conflict(
     session_facts: list[dict],
     baseline_facts: list[dict] | None = None,
 ) -> dict | None:
-    """检查候选事实是否与更高权威的既有事实冲突，返回冲突的那条事实或 None。"""
+    """检查候选事实是否与更高权威的既有事实冲突，返回含 reason 的冲突事实或 None。"""
     cand_rank = AUTHORITY_RANK.get(candidate_authority, 1)
     all_facts = list(baseline_facts if baseline_facts is not None else load_baseline_authority_facts()) + list(session_facts or [])
     for fact in all_facts:
         fact_rank = AUTHORITY_RANK.get(str(fact.get('authority', 'inferred')), 1)
         if fact_rank > cand_rank:
-            if is_conflicting_content(content, fact.get('content', ''), about, fact.get('about', [])):
-                return fact
+            reason = detect_conflict_detail(content, fact.get('content', ''), about, fact.get('about', []))
+            if reason:
+                return {**fact, 'reason': reason}
     return None
 
 
@@ -736,6 +822,7 @@ def ingest_turn_extraction(
         records = r_store['items']
         facts = f_store['items']
         b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
+        downgrade_enabled = is_conflict_downgrade_enabled()
 
         # 1. corrections[] -> world_facts (authority=player_correction)
         raw_corrections = parsed.get('corrections') if isinstance(parsed, dict) else None
@@ -754,21 +841,28 @@ def ingest_turn_extraction(
                 conflict = find_higher_authority_conflict(
                     content, about, 'player_correction', facts, baseline_facts=b_facts,
                 )
+                c_with = conflict.get('content', '') if conflict else ''
+                c_reason = conflict.get('reason', '') if conflict else ''
                 if conflict and conflict.get('authority') == 'card':
                     logger.warning(
-                        'Player correction conflicts with card fact (turn=%d): %s vs %s',
-                        turn, content, conflict.get('content', ''),
+                        'Player correction conflicts with card fact (turn=%d, reason=%s): %s vs %s',
+                        turn, c_reason, content, c_with,
                     )
                     r_store['notices'].append({
                         'type': 'correction_card_conflict',
                         'turn': turn,
                         'turn_id': turn_id,
                         'content': content,
-                        'conflict_with': conflict.get('content', ''),
-                        'message': f'玩家纠正“{content}”与角色卡设定“{conflict.get("content", "")}”冲突，未自动写入。',
+                        'conflict_with': c_with,
+                        'conflict_reason': c_reason,
+                        'message': (
+                            f'玩家纠正“{content}”与角色卡设定“{c_with}”冲突（{c_reason}），'
+                            + ('未自动写入。' if downgrade_enabled else '已标记冲突并写入。')
+                        ),
                     })
-                    stats['corrections_blocked_card'] += 1
-                    continue
+                    if downgrade_enabled:
+                        stats['corrections_blocked_card'] += 1
+                        continue
 
                 fid = make_fact_id('player_correction', content, salt=f'{turn}_{idx}')
                 _upsert_world_fact(facts, _normalize_world_fact({
@@ -777,6 +871,8 @@ def ingest_turn_extraction(
                     'about': about,
                     'authority': 'player_correction',
                     'source_refs': copy.deepcopy(source_refs),
+                    'conflict_with': c_with,
+                    'conflict_reason': c_reason,
                 }))
                 stats['corrections_written'] += 1
 
@@ -798,13 +894,25 @@ def ingest_turn_extraction(
                 conflict = find_higher_authority_conflict(
                     content, about, 'inferred', facts, baseline_facts=b_facts,
                 )
+                c_with = conflict.get('content', '') if conflict else ''
+                c_reason = conflict.get('reason', '') if conflict else ''
                 if conflict:
                     logger.warning(
-                        'Inferred fact rejected due to higher-authority conflict (turn=%d): %s vs %s',
-                        turn, content, conflict.get('content', ''),
+                        'Inferred fact conflicts with higher-authority fact (turn=%d, downgrade=%s, reason=%s): %s vs %s',
+                        turn, downgrade_enabled, c_reason, content, c_with,
                     )
-                    stats['facts_rejected_conflict'] += 1
-                    continue
+                    r_store['notices'].append({
+                        'type': 'conflict_warning',
+                        'turn': turn,
+                        'turn_id': turn_id,
+                        'content': content,
+                        'conflict_with': c_with,
+                        'conflict_reason': c_reason,
+                        'message': f'事实“{content}”与高权威设定“{c_with}”存在冲突（{c_reason}）。',
+                    })
+                    if downgrade_enabled:
+                        stats['facts_rejected_conflict'] += 1
+                        continue
 
                 fid = make_fact_id('inferred', content, salt=f'{turn}_{idx}')
                 _upsert_world_fact(facts, _normalize_world_fact({
@@ -813,6 +921,8 @@ def ingest_turn_extraction(
                     'about': about,
                     'authority': 'inferred',
                     'source_refs': copy.deepcopy(source_refs),
+                    'conflict_with': c_with,
+                    'conflict_reason': c_reason,
                 }))
                 stats['facts_written'] += 1
 
@@ -833,6 +943,8 @@ def ingest_turn_extraction(
                         'created_turn': turn,
                         'last_hit_turn': turn,
                         'importance': 0.65,
+                        'conflict_with': c_with,
+                        'conflict_reason': c_reason,
                     }))
 
         # 3. told[] -> 校验 speaker & listener 都在场，处理说谎与权威冲突降级
@@ -908,46 +1020,66 @@ def ingest_turn_extraction(
                     stats['told_written'] += 1
                     continue
 
-                # 非刻意说谎，检查是否与更高权威世界事实冲突 -> 降级为 false_belief
+                # 非刻意说谎，检查是否与更高权威世界事实冲突
                 conflict = find_higher_authority_conflict(
                     content, about, 'inferred', facts, baseline_facts=b_facts,
                 )
+                c_with = conflict.get('content', '') if conflict else ''
+                c_reason = conflict.get('reason', '') if conflict else ''
                 if conflict:
-                    # 说话者误信，听者也得到 false_belief
-                    sp_rid = make_record_id(speaker, content, 'false_belief', turn, salt=f'fb_sp_{idx}')
-                    _upsert_record(records, _normalize_record({
-                        'id': sp_rid,
-                        'owner': speaker,
-                        'about': about,
+                    logger.warning(
+                        'Told record conflicts with higher-authority fact (turn=%d, downgrade=%s, reason=%s): %s vs %s',
+                        turn, downgrade_enabled, c_reason, content, c_with,
+                    )
+                    r_store['notices'].append({
+                        'type': 'conflict_warning',
+                        'turn': turn,
+                        'turn_id': turn_id,
                         'content': content,
-                        'knowledge_source': 'false_belief',
-                        'certainty': 0.70,
-                        'truth': False,
-                        'told_by': '',
-                        'lie_ref': '',
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': turn,
-                        'last_hit_turn': turn,
-                        'importance': 0.60,
-                    }))
-                    li_rid = make_record_id(listener, content, 'false_belief', turn, salt=f'fb_li_{idx}')
-                    _upsert_record(records, _normalize_record({
-                        'id': li_rid,
-                        'owner': listener,
-                        'about': about,
-                        'content': content,
-                        'knowledge_source': 'false_belief',
-                        'certainty': DEFAULT_CERTAINTY['told'],
-                        'truth': False,
-                        'told_by': speaker,
-                        'lie_ref': '',
-                        'source_refs': copy.deepcopy(source_refs),
-                        'created_turn': turn,
-                        'last_hit_turn': turn,
-                        'importance': 0.60,
-                    }))
-                    stats['told_written'] += 1
-                    continue
+                        'conflict_with': c_with,
+                        'conflict_reason': c_reason,
+                        'message': f'转述“{content}”与高权威设定“{c_with}”存在冲突（{c_reason}）。',
+                    })
+                    if downgrade_enabled:
+                        # 说话者误信，听者也得到 false_belief
+                        sp_rid = make_record_id(speaker, content, 'false_belief', turn, salt=f'fb_sp_{idx}')
+                        _upsert_record(records, _normalize_record({
+                            'id': sp_rid,
+                            'owner': speaker,
+                            'about': about,
+                            'content': content,
+                            'knowledge_source': 'false_belief',
+                            'certainty': 0.70,
+                            'truth': False,
+                            'told_by': '',
+                            'lie_ref': '',
+                            'source_refs': copy.deepcopy(source_refs),
+                            'created_turn': turn,
+                            'last_hit_turn': turn,
+                            'importance': 0.60,
+                            'conflict_with': c_with,
+                            'conflict_reason': c_reason,
+                        }))
+                        li_rid = make_record_id(listener, content, 'false_belief', turn, salt=f'fb_li_{idx}')
+                        _upsert_record(records, _normalize_record({
+                            'id': li_rid,
+                            'owner': listener,
+                            'about': about,
+                            'content': content,
+                            'knowledge_source': 'false_belief',
+                            'certainty': DEFAULT_CERTAINTY['told'],
+                            'truth': False,
+                            'told_by': speaker,
+                            'lie_ref': '',
+                            'source_refs': copy.deepcopy(source_refs),
+                            'created_turn': turn,
+                            'last_hit_turn': turn,
+                            'importance': 0.60,
+                            'conflict_with': c_with,
+                            'conflict_reason': c_reason,
+                        }))
+                        stats['told_written'] += 1
+                        continue
 
                 truth_val: bool | str = True if speaker_believes is True else 'unknown'
                 li_rid = make_record_id(listener, content, 'told', turn, salt=f'told_{idx}')
@@ -965,6 +1097,8 @@ def ingest_turn_extraction(
                     'created_turn': turn,
                     'last_hit_turn': turn,
                     'importance': 0.65,
+                    'conflict_with': c_with,
+                    'conflict_reason': c_reason,
                 }))
                 stats['told_written'] += 1
 
@@ -1303,6 +1437,8 @@ def recall_memory_for_turn(
             'pinned': bool(is_rec and it.get('pinned')),
             'pinned_active': pinned_active,
             'flagged_wrong': False,
+            'conflict_with': str(it.get('conflict_with', '') or ''),
+            'conflict_reason': str(it.get('conflict_reason', '') or ''),
             'injected': False,
             'drop_reason': '',
         })

@@ -1492,8 +1492,9 @@ function renderInjectionTrace(container, res) {
     row.className = 'summary-item';
     const reasons = (item.reasons || []).join(' · ') || (isDropped ? item.drop_reason || '' : '命中');
     const dropTag = isDropped && item.drop_reason ? ` [未注入:${item.drop_reason}]` : '';
+    const conflictTag = item.conflict_with ? ` [冲突提示: 与“${item.conflict_with}”冲突 (${item.conflict_reason || ''})]` : '';
     const line = document.createElement('div');
-    line.textContent = `[${item.owner || '世界'}] ${item.content || ''} （分数 ${item.score ?? 0} | ${reasons}${dropTag}）`;
+    line.textContent = `[${item.owner || '世界'}] ${item.content || ''} （分数 ${item.score ?? 0} | ${reasons}${dropTag}${conflictTag}）`;
     row.appendChild(line);
 
     if (item.kind === 'record' && item.id) {

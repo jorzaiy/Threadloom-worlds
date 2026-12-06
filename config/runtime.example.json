@@ -23,7 +23,8 @@
     "super_every": 5,
     "consolidate_every_turns": 2,
     "skeleton_keeper_enabled": true,
-    "records_enabled": false
+    "records_enabled": false,
+    "conflict_downgrade": false
   },
   "model_defaults": {
     "narrator": {
