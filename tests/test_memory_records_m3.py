@@ -220,3 +220,28 @@ def test_world_fact_recency_uses_source_refs_and_skips_fixed_layer(tmp_path, mon
     trace_by_id = {t['id']: t for t in res['injection_trace']}
     assert 'recency' not in ' '.join(trace_by_id['fact_unfixed']['reasons'])
     assert 'recency' in ' '.join(trace_by_id['fact_recent']['reasons'])
+
+
+def test_conflict_tag_in_recall_and_cross_owner_dedup_priority(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm3_conflict_and_dedup'
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={'facts': [{'content': '镇东古井井水没有毒', 'about': ['古井', '井水']}]},
+        reply_hash='h1',
+        baseline_facts=[{'id': 'fact_lb', 'content': '镇东古井井水有毒', 'about': ['古井', '井水'], 'authority': 'lorebook', 'source_refs': []}],
+    )
+    res = mr.recall_memory_for_turn(
+        sid,
+        query='古井 井水',
+        state={'onstage': ['林大夫'], 'location': '古井'},
+        current_turn=2,
+        max_chars=4000,
+        baseline_facts=[],
+    )
+    # 主角 witnessed、林大夫 witnessed、world_fact 三者同文，只保留主角记录一份
+    same_text_injected = [it for it in res['injected_items'] if it['content'] == '镇东古井井水没有毒']
+    assert len(same_text_injected) == 1
+    assert same_text_injected[0]['owner'] == '主角'
+    assert '（与设定冲突，存疑）' in res['recall_block']

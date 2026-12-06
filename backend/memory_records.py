@@ -1538,7 +1538,8 @@ def _format_record_line(rec: dict) -> str:
     """格式化单条主观记录。注意：绝不向听者暴露 truth 字段。"""
     tag = _format_source_tag(rec)
     pin_mark = '[置顶] ' if rec.get('pinned') else ''
-    return f"- {pin_mark}（{tag}）{rec['content']}"
+    conflict_mark = '（与设定冲突，存疑）' if rec.get('conflict_with') else ''
+    return f"- {pin_mark}（{tag}）{rec['content']}{conflict_mark}"
 
 
 def _format_fact_line(fact: dict) -> str:
@@ -1549,7 +1550,8 @@ def _format_fact_line(fact: dict) -> str:
         'player_correction': '玩家纠正',
         'inferred': '已知事实',
     }.get(auth, '已知事实')
-    return f"- （{auth_label}）{fact['content']}"
+    conflict_mark = '（与设定冲突，存疑）' if fact.get('conflict_with') else ''
+    return f"- （{auth_label}）{fact['content']}{conflict_mark}"
 
 
 def recall_memory_for_turn(
@@ -1758,12 +1760,19 @@ def recall_memory_for_turn(
             'drop_reason': '',
         })
 
-    # 5. 同文去重先于排序（pinned 优先保留，否则保留高分）
-    scored_entries.sort(key=lambda e: (1 if e['pinned_active'] else 0, e['score']), reverse=True)
+    # 5. 同文去重先于排序（优先级：主角记录 > NPC 记录 > 世界事实；同级按置顶与分数）
+    def _dedup_priority(e: dict) -> tuple[int, int, float]:
+        if e['kind'] == 'record':
+            role_prio = 3 if is_protagonist_alias(e['owner']) else 2
+        else:
+            role_prio = 1
+        return (1 if e['pinned_active'] else 0, role_prio, e['score'])
+
+    scored_entries.sort(key=_dedup_priority, reverse=True)
     deduped_entries: list[dict] = []
-    seen_texts: set[tuple[str, str]] = set()
+    seen_texts: set[str] = set()
     for entry in scored_entries:
-        norm_key = (entry['owner'], _fr_norm(entry['content']))
+        norm_key = _fr_norm(entry['content'])
         if norm_key in seen_texts:
             entry['drop_reason'] = 'dedup'
             trace_items.append({k: v for k, v in entry.items() if k not in {'item', 'pinned_active'}})
