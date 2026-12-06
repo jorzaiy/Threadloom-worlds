@@ -1085,8 +1085,12 @@ class Handler(BaseHTTPRequestHandler):
         record_id = str(payload.get('record_id', '') or '').strip()
         if not record_id:
             return self._invalid_input('record_id is required')
-        pinned = bool(payload.get('pinned', True))
-        pin_when_present = bool(payload.get('pin_when_present', False))
+        if 'pinned' in payload and not isinstance(payload.get('pinned'), bool):
+            return self._invalid_input('pinned must be a boolean')
+        if 'pin_when_present' in payload and not isinstance(payload.get('pin_when_present'), bool):
+            return self._invalid_input('pin_when_present must be a boolean')
+        pinned = payload.get('pinned', True)
+        pin_when_present = payload.get('pin_when_present', False)
         from memory_records import set_record_pin
         with self._session_lock(session_id):
             updated = set_record_pin(
@@ -1106,7 +1110,9 @@ class Handler(BaseHTTPRequestHandler):
         record_id = str(payload.get('record_id', '') or '').strip()
         if not record_id:
             return self._invalid_input('record_id is required')
-        flagged_wrong = bool(payload.get('flagged_wrong', True))
+        if 'flagged_wrong' in payload and not isinstance(payload.get('flagged_wrong'), bool):
+            return self._invalid_input('flagged_wrong must be a boolean')
+        flagged_wrong = payload.get('flagged_wrong', True)
         correction = str(payload.get('correction', '') or '').strip()
         from memory_records import set_record_flag
         with self._session_lock(session_id):

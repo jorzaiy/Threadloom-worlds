@@ -113,7 +113,14 @@ def test_pin_and_flag_apis_and_auth_check(tmp_path, monkeypatch):
     assert h.data['correction_fact']['authority'] == 'player_correction'
     assert h.data['correction_fact']['content'] == '暗格其实在后院柴房里'
 
-    # 3. 未知 record_id 返回 404
+    # 3. 非 bool 参数返回 400，未知 record_id 返回 404
+    h._post_memory_record_pin(None, {'session_id': sid, 'record_id': pc_rec['id'], 'pinned': 'false'})
+    assert h.status == 400
+    h._post_memory_record_pin(None, {'session_id': sid, 'record_id': pc_rec['id'], 'pinned': True, 'pin_when_present': 1})
+    assert h.status == 400
+    h._post_memory_record_flag(None, {'session_id': sid, 'record_id': pc_rec['id'], 'flagged_wrong': 'true'})
+    assert h.status == 400
+
     h._post_memory_record_pin(None, {'session_id': sid, 'record_id': 'rec_missing', 'pinned': True})
     assert h.status == 404
 
