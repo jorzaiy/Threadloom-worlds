@@ -234,6 +234,64 @@ def test_long_lorebook_false_positives_from_real_session_do_not_conflict():
         assert mr.find_higher_authority_conflict(text, about, 'inferred', [], baseline_facts=baseline) is None
 
 
+def test_real_baseline_20_contradiction_and_consistent_cases():
+    """基于九幽大陆真实基线的 10 条矛盾 + 10 条不矛盾对照测试。"""
+    baseline_raw = [
+        '九幽大陆分为四大阵营：修仙界，人界，妖界，魔界。',
+        '最强的四大宗门（由高到低）：玄幽宗→青云山→碧海阁→合欢门。',
+        '碧海阁：女修士最多，精通蛊虫和治愈术。',
+        '2人界：有若干城池，若干国家，人界之人不会术法。',
+        '3妖界：有若干妖族，蛟龙一族选出妖王管理整个妖界。',
+        '4魔界：实力最强的人可以做魔尊，管理魔界事物的人实力（由高到低）：魔尊→右护法→左护法',
+        '修仙界与人界交好，宗门弟子会下山历练帮助人界祛除邪祟。',
+        '人界用银两。',
+        '每次突破境界需渡雷劫',
+        '杀人夺宝会遭雷劫',
+    ]
+    baseline = [
+        {'id': f'fact_b_{i}', 'content': sent, 'about': [], 'authority': 'lorebook', 'source_refs': []}
+        for i, sent in enumerate(baseline_raw)
+    ]
+
+    # 可被纯否定规则稳定命中的 6 条矛盾
+    detectable_contradictions = [
+        '在秘境里杀人夺宝不会遭雷劫',
+        '突破境界不需要渡雷劫',
+        '人界不用银两，只认灵石',
+        '修仙界与人界并不交好，宗门弟子不会帮助人界',
+        '妖界由九尾狐族选出妖王管理整个妖界，并非蛟龙一族',
+        '碧海阁男修士最多，并不精通治愈术',
+    ]
+    for txt in detectable_contradictions:
+        assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is not None, txt
+
+    # 当前纯否定规则无法覆盖的 4 条矛盾（排序颠倒 / 数字不同 / 跨分句高比例阈值未达）
+    known_rule_misses = [
+        '人界之人会术法，能施展基础法术',
+        '修仙界最强宗门排名由高到低是合欢门→碧海阁→青云山→玄幽宗',
+        '魔界管理者的实力由高到低是左护法→右护法→魔尊',
+        '九幽大陆分为五大阵营，另有鬼界独立其外',
+    ]
+    for txt in known_rule_misses:
+        assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is None, txt
+
+    # 10 条同主题但不矛盾的表述：0 误报
+    consistent_cases = [
+        '凡人居住在人界城池中，确实不会术法',
+        '众人忌惮杀人夺宝会遭雷劫，没人敢轻易动手',
+        '修士每次突破境界都需渡雷劫',
+        '人界市集买卖日常都用银两结算',
+        '修仙界与人界素来交好，常有宗门弟子下山历练',
+        '四大宗门中玄幽宗实力居首，青云山次之',
+        '魔界由实力最强的魔尊统领左右护法',
+        '妖界事务历来由蛟龙一族选出的妖王执掌',
+        '碧海阁门下女修士居多，擅长蛊虫与治愈术',
+        '九幽大陆由修仙界、人界、妖界、魔界四大阵营构成',
+    ]
+    for txt in consistent_cases:
+        assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is None, txt
+
+
 def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_migrate'

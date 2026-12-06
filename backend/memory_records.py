@@ -61,6 +61,7 @@ AUTHORITY_RANK: dict[str, int] = {
 _PROTAGONIST_ALIASES = {'主角', '你', '玩家', 'protagonist'}
 
 _NEGATION_TOKENS: tuple[str, ...] = (
+    '不需要', '不用', '不必', '无需', '并不',
     '不是', '并非', '没有', '没', '从未', '不可能', '不会', '不能',
     '假的', '伪造', '不存在', '无毒', '未死', '无关', '非',
 )
