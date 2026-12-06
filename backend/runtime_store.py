@@ -772,6 +772,15 @@ def _prune_trace_files(trace_dir: Path, keep_last_turns: int) -> None:
             continue
 
 
+def _injection_trace_file_path(session_id: str, turn_id: str) -> Path:
+    norm = normalize_turn_id(turn_id)
+    if norm.startswith('turn-'):
+        inj_name = 'injection-' + norm[5:]
+    else:
+        inj_name = f'injection-{norm}'
+    return session_paths(session_id)['trace_dir'] / f'{inj_name}.json'
+
+
 def save_turn_trace(session_id: str, turn_id: str, trace: dict) -> Path:
     settings = trace_runtime_settings()
     path = _trace_file_path(session_id, turn_id)
@@ -781,9 +790,13 @@ def save_turn_trace(session_id: str, turn_id: str, trace: dict) -> Path:
         except ImportError:
             from .memory_records import is_records_enabled
         if is_records_enabled() and isinstance(trace, dict) and isinstance(trace.get('injection_trace'), list):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write_json(path, {'turn_id': turn_id, 'injection_trace': trace['injection_trace']})
-            _prune_trace_files(path.parent, settings['keep_last_turns'])
+            inj_path = _injection_trace_file_path(session_id, turn_id)
+            inj_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(inj_path, {
+                'turn_id': turn_id,
+                'injection_trace': trace['injection_trace'],
+                'skipped_counts': trace.get('skipped_counts', {}),
+            })
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_json(path, trace)
@@ -793,6 +806,14 @@ def save_turn_trace(session_id: str, turn_id: str, trace: dict) -> Path:
 
 def load_turn_trace(session_id: str, turn_id: str) -> dict:
     return _load_json(_trace_file_path(session_id, turn_id), {})
+
+
+def load_injection_trace(session_id: str, turn_id: str) -> dict:
+    trace = load_turn_trace(session_id, turn_id)
+    if isinstance(trace, dict) and isinstance(trace.get('injection_trace'), list):
+        return trace
+    inj = _load_json(_injection_trace_file_path(session_id, turn_id), {})
+    return inj if isinstance(inj, dict) else {}
 
 
 def build_state_snapshot(state: dict) -> dict:

@@ -1508,7 +1508,8 @@ def recall_memory_for_turn(
             continue
         candidates.append({'kind': 'record', 'item': rec, 'owner': owner})
 
-    # 2. 过滤 world_facts 候选池
+    # 2. 过滤 world_facts 候选池（not_known 只计数，不逐条写入 trace）
+    not_known_count = 0
     for fact in all_world_facts:
         auth = fact.get('authority', 'inferred')
         about_set = set(fact.get('about', []))
@@ -1520,19 +1521,18 @@ def recall_memory_for_turn(
             or any(p != '主角' and p in fact['content'] for p in present_set)
         )
         if not (is_pc_known or is_relevant_canon):
-            trace_items.append({
-                'id': fact['id'], 'kind': 'world_fact', 'owner': '世界事实', 'content': fact['content'],
-                'about': fact.get('about', []), 'knowledge_source': auth,
-                'certainty': 1.0, 'block': '【召回记忆】',
-                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
-                'pinned': False, 'flagged_wrong': False,
-                'injected': False, 'drop_reason': 'not_known',
-            })
+            not_known_count += 1
             continue
         candidates.append({'kind': 'world_fact', 'item': fact, 'owner': '客观世界事实'})
 
     if not candidates:
-        return {'recall_block': '', 'injected_items': [], 'injection_trace': trace_items, 'char_count': 0}
+        return {
+            'recall_block': '',
+            'injected_items': [],
+            'injection_trace': trace_items,
+            'skipped_counts': {'not_known': not_known_count},
+            'char_count': 0,
+        }
 
     # 3. 构造 fact_retrieval 输入以复用三车道 RRF
     synth_entities: dict[str, dict] = {}
@@ -1715,6 +1715,7 @@ def recall_memory_for_turn(
         'recall_block': recall_block,
         'injected_items': [{k: v for k, v in e.items() if k not in {'item', 'pinned_active', 'rendered_line'}} for e in injected],
         'injection_trace': trace_items,
+        'skipped_counts': {'not_known': not_known_count},
         'char_count': len(recall_block),
     }
 

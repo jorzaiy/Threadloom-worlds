@@ -754,7 +754,7 @@ class Handler(BaseHTTPRequestHandler):
         session_id = self._resolve_scoped_session((qs.get('session_id') or [''])[0], allow_missing=True)
         if session_id is None:
             return
-        from runtime_store import load_meta, load_turn_trace, session_paths
+        from runtime_store import load_injection_trace, load_meta, session_paths
         raw_turn = (qs.get('turn') or [''])[0].strip()
         turn_id = ''
         turn_num = 0
@@ -775,13 +775,15 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 trace_dir = session_paths(session_id)['trace_dir']
                 if trace_dir.exists():
-                    files = sorted(trace_dir.glob('turn-*.json'))
+                    files = sorted(list(trace_dir.glob('turn-*.json')) + list(trace_dir.glob('injection-*.json')))
                     if files:
-                        turn_id = files[-1].stem
-                        if turn_id[5:].isdigit():
-                            turn_num = int(turn_id[5:])
+                        stem = files[-1].stem
+                        suffix = stem.split('-', 1)[-1]
+                        if suffix.isdigit():
+                            turn_num = int(suffix)
+                            turn_id = f'turn-{turn_num:04d}'
 
-        trace = load_turn_trace(session_id, turn_id) if turn_id else {}
+        trace = load_injection_trace(session_id, turn_id) if turn_id else {}
         injection_trace = trace.get('injection_trace', []) if isinstance(trace, dict) else []
         if not isinstance(injection_trace, list):
             injection_trace = []
@@ -798,6 +800,7 @@ class Handler(BaseHTTPRequestHandler):
             'injected': injected,
             'near_misses': near_misses,
             'injection_trace': injection_trace,
+            'skipped_counts': trace.get('skipped_counts', {}) if isinstance(trace, dict) else {},
         })
 
     def _get_history(self, parsed, qs):

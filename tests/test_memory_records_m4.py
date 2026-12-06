@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'backend'))
 
 import memory_records as mr
-from runtime_store import load_turn_trace, save_meta, save_turn_trace
+from runtime_store import load_injection_trace, load_turn_trace, save_meta, save_turn_trace, session_paths
 from server import Handler
 
 
@@ -56,10 +56,14 @@ def test_turn_trace_persists_injection_trace_and_get_api(tmp_path, monkeypatch):
             for i in range(1, 13)
         ],
     ]
-    save_turn_trace(sid, 'turn-0002', {'turn_id': 'turn-0002', 'injection_trace': trace_items})
+    save_turn_trace(sid, 'turn-0002', {'turn_id': 'turn-0002', 'injection_trace': trace_items, 'skipped_counts': {'not_known': 7}})
 
-    loaded = load_turn_trace(sid, 'turn-0002')
+    # trace.enabled=False 时不得写 turn-0002.json，而应另存 injection-0002.json
+    assert load_turn_trace(sid, 'turn-0002') == {}
+    assert (session_paths(sid)['trace_dir'] / 'injection-0002.json').exists()
+    loaded = load_injection_trace(sid, 'turn-0002')
     assert len(loaded['injection_trace']) == 13
+    assert loaded['skipped_counts']['not_known'] == 7
 
     h = _TestHandler(sid)
     h._get_memory_injection(None, {'session_id': [sid]})
@@ -68,6 +72,7 @@ def test_turn_trace_persists_injection_trace_and_get_api(tmp_path, monkeypatch):
     assert len(h.data['injected']) == 1
     assert len(h.data['near_misses']) == 10
     assert h.data['near_misses'][0]['id'] == 'rec_drop_12'
+    assert h.data['skipped_counts']['not_known'] == 7
 
 
 def test_pin_and_flag_apis_and_auth_check(tmp_path, monkeypatch):

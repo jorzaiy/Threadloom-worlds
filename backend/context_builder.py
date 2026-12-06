@@ -1298,6 +1298,7 @@ def build_runtime_context(session_id: str, user_text: str = '') -> dict:
         )
         memory_context['recall_memory_block'] = recall_res.get('recall_block', '')
         memory_context['injection_trace'] = recall_res.get('injection_trace', [])
+        memory_context['skipped_counts'] = recall_res.get('skipped_counts', {})
         total_prompt_chars = int(memory_cfg.get('total_prompt_chars', 32000) or 32000)
 
     return {
