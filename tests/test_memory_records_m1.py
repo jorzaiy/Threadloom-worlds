@@ -253,27 +253,22 @@ def test_real_baseline_20_contradiction_and_consistent_cases():
         for i, sent in enumerate(baseline_raw)
     ]
 
-    # 可被纯否定规则稳定命中的 6 条矛盾
+    # 10 条矛盾均应命中（含分句否定、数量词冲突与序列顺序冲突）
     detectable_contradictions = [
+        '人界之人会术法，能施展基础法术',
         '在秘境里杀人夺宝不会遭雷劫',
         '突破境界不需要渡雷劫',
         '人界不用银两，只认灵石',
         '修仙界与人界并不交好，宗门弟子不会帮助人界',
+        '修仙界最强宗门排名由高到低是合欢门→碧海阁→青云山→玄幽宗',
+        '魔界管理者的实力由高到低是左护法→右护法→魔尊',
         '妖界由九尾狐族选出妖王管理整个妖界，并非蛟龙一族',
         '碧海阁男修士最多，并不精通治愈术',
+        '九幽大陆分为五大阵营，另有鬼界独立其外',
+        '九幽大陆分为5大阵营，另有鬼界独立其外',
     ]
     for txt in detectable_contradictions:
         assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is not None, txt
-
-    # 当前纯否定规则无法覆盖的 4 条矛盾（排序颠倒 / 数字不同 / 跨分句高比例阈值未达）
-    known_rule_misses = [
-        '人界之人会术法，能施展基础法术',
-        '修仙界最强宗门排名由高到低是合欢门→碧海阁→青云山→玄幽宗',
-        '魔界管理者的实力由高到低是左护法→右护法→魔尊',
-        '九幽大陆分为五大阵营，另有鬼界独立其外',
-    ]
-    for txt in known_rule_misses:
-        assert mr.find_higher_authority_conflict(txt, [], 'inferred', [], baseline_facts=baseline) is None, txt
 
     # 10 条同主题但不矛盾的表述：0 误报
     consistent_cases = [

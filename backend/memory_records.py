@@ -366,21 +366,64 @@ def _negated_targets(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def detect_conflict_detail(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> str:
-    """精确冲突判定：要求核心重叠度高、否定词仅出现在一方且否定的对象正是重叠部分。
+_CN_NUM_MAP: dict[str, int] = {
+    '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10,
+}
 
-    返回命中的理由字符串；无冲突返回空字符串。
-    """
-    a = str(text_a or '').strip()
-    b = str(text_b or '').strip()
-    if not a or not b or a == b:
-        return ''
+_NUM_NOUN_RE = re.compile(
+    r'([0-9]+|[零一二两三四五六七八九十]+)\s*([个名位种大条层座家次重颗把件页股道])?\s*([\u4e00-\u9fff]{2,5})'
+)
+_ARROW_SEQ_RE = re.compile(r'[\u4e00-\u9fffA-Za-z0-9]+(?:\s*(?:→|->)\s*[\u4e00-\u9fffA-Za-z0-9]+)+')
 
-    set_a = {x.strip() for x in (about_a or []) if str(x or '').strip()}
-    set_b = {x.strip() for x in (about_b or []) if str(x or '').strip()}
-    if set_a and set_b and not (set_a & set_b):
-        return ''
 
+def _parse_num_token(tok: str) -> int | None:
+    s = str(tok or '').strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if s in _CN_NUM_MAP:
+        return _CN_NUM_MAP[s]
+    if s.startswith('十') and len(s) == 2 and s[1] in _CN_NUM_MAP:
+        return 10 + _CN_NUM_MAP[s[1]]
+    if len(s) == 2 and s[1] == '十' and s[0] in _CN_NUM_MAP:
+        return _CN_NUM_MAP[s[0]] * 10
+    if len(s) == 3 and s[1] == '十' and s[0] in _CN_NUM_MAP and s[2] in _CN_NUM_MAP:
+        return _CN_NUM_MAP[s[0]] * 10 + _CN_NUM_MAP[s[2]]
+    return None
+
+
+def _extract_num_nouns(text: str) -> dict[str, int]:
+    """提取文本中的「数量词 + 名词」映射（如 四大阵营 -> {'阵营': 4}）。"""
+    out: dict[str, int] = {}
+    for m in _NUM_NOUN_RE.finditer(str(text or '')):
+        num = _parse_num_token(m.group(1))
+        if num is None:
+            continue
+        noun = m.group(3)
+        # 若名词以常见动词/虚词结尾（如“阵营分”），截取核心前2-3字或保留原词
+        if noun:
+            out[noun] = num
+    return out
+
+
+def _extract_arrow_sequences(text: str) -> list[list[str]]:
+    """提取文本中的「A→B→C」序列，若标明「由低到高」则反转为由高到低统一比较。"""
+    s = str(text or '')
+    seqs: list[list[str]] = []
+    reverse_dir = ('由低到高' in s) and ('由高到低' not in s)
+    for m in _ARROW_SEQ_RE.finditer(s):
+        parts = [p.strip() for p in re.split(r'\s*(?:→|->)\s*', m.group(0)) if p.strip()]
+        if len(parts) >= 2:
+            if reverse_dir:
+                parts = list(reversed(parts))
+            seqs.append(parts)
+    return seqs
+
+
+def _detect_clause_conflict(a: str, b: str) -> str:
+    """在单分句级别检测反义词对或单边否定冲突。"""
     stem_a = _extract_cjk_bigrams(_strip_negations(a))
     stem_b = _extract_cjk_bigrams(_strip_negations(b))
     if not stem_a or not stem_b:
@@ -410,6 +453,57 @@ def detect_conflict_detail(text_a: str, text_b: str, about_a: list[str] | None =
             t_bigrams = _extract_cjk_bigrams(target)
             if (t_bigrams and (t_bigrams & other_bigrams)) or (len(target) == 1 and target in other_text):
                 return f'否定词({tok})作用于重叠片段({target})'
+
+    return ''
+
+
+def detect_conflict_detail(text_a: str, text_b: str, about_a: list[str] | None = None, about_b: list[str] | None = None) -> str:
+    """精确冲突判定：支持分句重叠、数量词冲突与序列排序冲突。
+
+    返回命中的理由字符串；无冲突返回空字符串。
+    """
+    a = str(text_a or '').strip()
+    b = str(text_b or '').strip()
+    if not a or not b or a == b:
+        return ''
+
+    set_a = {x.strip() for x in (about_a or []) if str(x or '').strip()}
+    set_b = {x.strip() for x in (about_b or []) if str(x or '').strip()}
+    if set_a and set_b and not (set_a & set_b):
+        return ''
+
+    # 1. 序列排序冲突（A→B→C）
+    seqs_a = _extract_arrow_sequences(a)
+    seqs_b = _extract_arrow_sequences(b)
+    if seqs_a and seqs_b:
+        for sa in seqs_a:
+            for sb in seqs_b:
+                common = [x for x in sa if x in sb]
+                if len(common) >= 2:
+                    pos_b = [sb.index(x) for x in common]
+                    if pos_b != sorted(pos_b):
+                        return f'序列顺序冲突({"→".join(common)} vs {"→".join(sb)})'
+
+    # 2. 数量词冲突（同名词前数量词不同，需两句有基础上下文重叠）
+    nums_a = _extract_num_nouns(a)
+    nums_b = _extract_num_nouns(b)
+    if nums_a and nums_b:
+        full_stem_a = _extract_cjk_bigrams(_strip_negations(a))
+        full_stem_b = _extract_cjk_bigrams(_strip_negations(b))
+        if len(full_stem_a & full_stem_b) >= 2:
+            for noun_a, val_a in nums_a.items():
+                for noun_b, val_b in nums_b.items():
+                    if val_a != val_b and (noun_a == noun_b or noun_a.startswith(noun_b) or noun_b.startswith(noun_a)):
+                        return f'数量词冲突({noun_a}: {val_a} vs {val_b})'
+
+    # 3. 逗号分句级否定/反义冲突
+    clauses_a = [c.strip() for c in re.split(r'[，,；;]+', a) if len(c.strip()) >= 3] or [a]
+    clauses_b = [c.strip() for c in re.split(r'[，,；;]+', b) if len(c.strip()) >= 3] or [b]
+    for ca in clauses_a:
+        for cb in clauses_b:
+            reason = _detect_clause_conflict(ca, cb)
+            if reason:
+                return reason
 
     return ''
 
