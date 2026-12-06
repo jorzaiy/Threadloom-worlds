@@ -776,6 +776,14 @@ def save_turn_trace(session_id: str, turn_id: str, trace: dict) -> Path:
     settings = trace_runtime_settings()
     path = _trace_file_path(session_id, turn_id)
     if not settings['enabled']:
+        try:
+            from memory_records import is_records_enabled
+        except ImportError:
+            from .memory_records import is_records_enabled
+        if is_records_enabled() and isinstance(trace, dict) and isinstance(trace.get('injection_trace'), list):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(path, {'turn_id': turn_id, 'injection_trace': trace['injection_trace']})
+            _prune_trace_files(path.parent, settings['keep_last_turns'])
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_json(path, trace)

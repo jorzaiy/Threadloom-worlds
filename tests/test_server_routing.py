@@ -21,7 +21,7 @@ EXPECTED_GET = {
     '/api/health', '/api/state', '/api/sessions', '/api/providers', '/api/characters',
     '/api/user-profile', '/api/character/profile-override', '/user-avatar', '/api/site-config',
     '/api/model-config', '/api/narrator-preset', '/api/users', '/api/auth/me', '/api/history',
-    '/api/memory', '/api/entity', '/api/world-bible', '/', '/index.html', '/app.js', '/login.js', '/marked.min.js', '/styles.css',
+    '/api/memory', '/api/memory/injection', '/api/entity', '/api/world-bible', '/', '/index.html', '/app.js', '/login.js', '/marked.min.js', '/styles.css',
     '/favicon.svg', '/character-cover',
 }
 
@@ -39,6 +39,7 @@ EXPECTED_POST = {
     '/api/memory/state', '/api/memory/turn-summary', '/api/memory/turn-summary/regenerate',
     '/api/memory/big-summary', '/api/memory/big-summary/regenerate',
     '/api/memory/super-summary', '/api/memory/super-summary/regenerate',
+    '/api/memory/record/pin', '/api/memory/record/flag',
 }
 
 EXPECTED_DELETE = {'/api/providers'}

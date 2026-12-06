@@ -1377,3 +1377,90 @@ def recall_memory_for_turn(
         'injection_trace': trace_items,
         'char_count': len(recall_block),
     }
+
+
+# ---------------------------------------------------------------------------
+# M4: 置顶 / 标错操作
+# ---------------------------------------------------------------------------
+
+def set_record_pin(
+    session_id: str,
+    record_id: str,
+    *,
+    pinned: bool = True,
+    pin_when_present: bool = False,
+) -> dict | None:
+    """置顶或取消置顶一条主观记录，可选“仅相关人物在场时”。"""
+    rid = str(record_id or '').strip()
+    if not rid:
+        return None
+    with _RECORDS_LOCK:
+        store = load_records_store(session_id)
+        target = None
+        for rec in store['items']:
+            if rec['id'] == rid:
+                rec['pinned'] = bool(pinned)
+                rec['pin_when_present'] = bool(pin_when_present) if pinned else False
+                target = copy.deepcopy(rec)
+                break
+        if target is not None:
+            save_records_store(session_id, store)
+        return target
+
+
+def set_record_flag(
+    session_id: str,
+    record_id: str,
+    *,
+    flagged_wrong: bool = True,
+    correction: str = '',
+    baseline_facts: list[dict] | None = None,
+) -> dict | None:
+    """标错或撤销标错一条主观记录；若附更正文本且不与角色卡冲突，生成一条 player_correction 事实。"""
+    rid = str(record_id or '').strip()
+    if not rid:
+        return None
+    corr_text = str(correction or '').strip()
+    with _RECORDS_LOCK:
+        r_store = load_records_store(session_id)
+        target = None
+        for rec in r_store['items']:
+            if rec['id'] == rid:
+                rec['flagged_wrong'] = bool(flagged_wrong)
+                target = copy.deepcopy(rec)
+                break
+        if target is None:
+            return None
+
+        created_fact = None
+        notice = None
+        if flagged_wrong and corr_text:
+            f_store = load_world_facts_store(session_id)
+            b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
+            conflict = find_higher_authority_conflict(
+                corr_text, target.get('about', []), 'player_correction', f_store['items'], baseline_facts=b_facts,
+            )
+            if conflict and conflict.get('authority') == 'card':
+                notice = {
+                    'type': 'correction_card_conflict',
+                    'turn': 0,
+                    'content': corr_text,
+                    'conflict_with': conflict.get('content', ''),
+                    'message': f'玩家更正“{corr_text}”与角色卡设定“{conflict.get("content", "")}”冲突，未自动写入。',
+                    'timestamp': int(time.time() * 1000),
+                }
+                r_store['notices'].append(notice)
+                r_store['notices'] = r_store['notices'][-50:]
+            else:
+                fid = make_fact_id('player_correction', corr_text, salt=rid)
+                created_fact = _upsert_world_fact(f_store['items'], _normalize_world_fact({
+                    'id': fid,
+                    'content': corr_text,
+                    'about': list(target.get('about', [])),
+                    'authority': 'player_correction',
+                    'source_refs': [],
+                }))
+                save_world_facts_store(session_id, f_store)
+
+        save_records_store(session_id, r_store)
+        return {'record': target, 'correction_fact': created_fact, 'notice': notice}

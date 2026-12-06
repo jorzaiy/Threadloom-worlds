@@ -1422,6 +1422,7 @@ async function loadMemory() {
     const data = await apiJson(`/api/memory?session_id=${encodeURIComponent(sid)}`);
     currentMemoryData = data;
     renderMemoryPanel(data);
+    loadInjectionTrace(sid, data.records_notices || []);
     if (data.job_status?.running || data.turn_summaries?.some(t => t.status === 'pending')) {
       startMemoryPolling();
     } else {
@@ -1438,6 +1439,117 @@ function renderMemoryPanel(data) {
   renderTurnSummaries(data.turn_summaries || [], data.progress?.big_summary || '');
   renderBigSummaries(data.big_summaries || [], data.progress?.super_summary || '');
   renderSuperSummaries(data.super_summaries || []);
+}
+
+async function loadInjectionTrace(sid, notices = []) {
+  const noticesEl = document.getElementById('recordsNoticesView');
+  const viewEl = document.getElementById('injectionView');
+  const badgeEl = document.getElementById('injectionTurnBadge');
+  if (!viewEl) return;
+
+  if (noticesEl) {
+    noticesEl.innerHTML = '';
+    for (const n of (notices || []).slice(-5)) {
+      const div = document.createElement('div');
+      div.className = 'summary-item';
+      div.textContent = `[提示] ${n.message || n.content || ''}`;
+      noticesEl.appendChild(div);
+    }
+  }
+
+  try {
+    const res = await apiJson(`/api/memory/injection?session_id=${encodeURIComponent(sid)}`);
+    if (badgeEl) {
+      badgeEl.textContent = res.turn_id ? `${res.turn_id}` : '';
+    }
+    renderInjectionTrace(viewEl, res);
+  } catch (err) {
+    console.error('loadInjectionTrace failed:', err);
+  }
+}
+
+function renderInjectionTrace(container, res) {
+  container.innerHTML = '';
+  const injected = res?.injected || [];
+  const nearMisses = res?.near_misses || [];
+  if (!injected.length && !nearMisses.length) {
+    const empty = document.createElement('div');
+    empty.className = 'summary-item';
+    empty.textContent = '暂无本轮注入记录（请确认已启用 memory.records_enabled）。';
+    container.appendChild(empty);
+    return;
+  }
+
+  const byBlock = {};
+  for (const item of injected) {
+    const blk = item.block || '【召回记忆】';
+    if (!byBlock[blk]) byBlock[blk] = [];
+    byBlock[blk].push(item);
+  }
+
+  const makeRow = (item, isDropped = false) => {
+    const row = document.createElement('div');
+    row.className = 'summary-item';
+    const reasons = (item.reasons || []).join(' · ') || (isDropped ? item.drop_reason || '' : '命中');
+    const dropTag = isDropped && item.drop_reason ? ` [未注入:${item.drop_reason}]` : '';
+    const line = document.createElement('div');
+    line.textContent = `[${item.owner || '世界'}] ${item.content || ''} （分数 ${item.score ?? 0} | ${reasons}${dropTag}）`;
+    row.appendChild(line);
+
+    if (item.kind === 'record' && item.id) {
+      const actions = document.createElement('div');
+      actions.className = 'panel-section-actions';
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'subtle-btn';
+      pinBtn.textContent = item.pinned ? '取消置顶' : '置顶';
+      pinBtn.addEventListener('click', async () => {
+        await apiJson('/api/memory/record/pin', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: sessionId(), record_id: item.id, pinned: !item.pinned }),
+        });
+        await loadMemory();
+      });
+
+      const flagBtn = document.createElement('button');
+      flagBtn.type = 'button';
+      flagBtn.className = 'subtle-btn';
+      flagBtn.textContent = item.flagged_wrong ? '撤销标错' : '标错';
+      flagBtn.addEventListener('click', async () => {
+        let correction = '';
+        if (!item.flagged_wrong) {
+          correction = window.prompt('可选：输入一句更正（留空则仅标错排除）', '') || '';
+        }
+        await apiJson('/api/memory/record/flag', {
+          method: 'POST',
+          body: JSON.stringify({ session_id: sessionId(), record_id: item.id, flagged_wrong: !item.flagged_wrong, correction }),
+        });
+        await loadMemory();
+      });
+      actions.appendChild(pinBtn);
+      actions.appendChild(flagBtn);
+      row.appendChild(actions);
+    }
+    return row;
+  };
+
+  for (const [blk, items] of Object.entries(byBlock)) {
+    const h = document.createElement('div');
+    h.className = 'summary-meta';
+    h.textContent = `${blk}（已注入 ${items.length} 条）`;
+    container.appendChild(h);
+    for (const item of items) container.appendChild(makeRow(item, false));
+  }
+
+  if (nearMisses.length) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.className = 'summary-meta';
+    summary.textContent = `差一点进来的前 ${nearMisses.length} 条`;
+    details.appendChild(summary);
+    for (const item of nearMisses) details.appendChild(makeRow(item, true));
+    container.appendChild(details);
+  }
 }
 
 function renderMemoryState(state) {

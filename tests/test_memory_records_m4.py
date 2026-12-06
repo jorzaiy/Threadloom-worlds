@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""M4 单元测试：turn-trace injection_trace 持久化、/api/memory/injection、pin/flag 接口与鉴权。"""
+import io
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'backend'))
+
+import memory_records as mr
+from runtime_store import load_turn_trace, save_meta, save_turn_trace
+from server import Handler
+
+
+def _patch_env(monkeypatch, tmp_path):
+    def _fake_resolve(sid, create=False):
+        d = tmp_path / sid
+        if create:
+            d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    monkeypatch.setattr('memory_records.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('simple_memory.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('runtime_store.resolve_session_dir', _fake_resolve)
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': True}})
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': False, 'keep_last_turns': 40})
+
+
+class _TestHandler(Handler):
+    def __init__(self, sid, *, token='valid-token'):
+        self.headers = {'Authorization': f'Bearer {token}'} if token else {}
+        self.client_address = ('127.0.0.1', 8000)
+        self.status = None
+        self.data = None
+        self._sid = sid
+
+    def _resolve_scoped_session(self, raw, allow_missing=False):
+        return raw or self._sid
+
+    def _send(self, status, payload):
+        self.status = status
+        self.data = payload
+        return payload
+
+
+def test_turn_trace_persists_injection_trace_and_get_api(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm4_trace'
+    save_meta(sid, {'last_turn_id': 2})
+
+    trace_items = [
+        {'id': 'rec_1', 'kind': 'record', 'owner': '主角', 'content': '古井有符文', 'block': '【召回记忆】', 'score': 0.9, 'reasons': ['车道:lexical#1'], 'injected': True, 'drop_reason': ''},
+        *[
+            {'id': f'rec_drop_{i}', 'kind': 'record', 'owner': '林大夫', 'content': f'候选{i}', 'block': '【召回记忆】', 'score': 0.1 * i, 'reasons': [], 'injected': False, 'drop_reason': 'quota'}
+            for i in range(1, 13)
+        ],
+    ]
+    save_turn_trace(sid, 'turn-0002', {'turn_id': 'turn-0002', 'injection_trace': trace_items})
+
+    loaded = load_turn_trace(sid, 'turn-0002')
+    assert len(loaded['injection_trace']) == 13
+
+    h = _TestHandler(sid)
+    h._get_memory_injection(None, {'session_id': [sid]})
+    assert h.status == 200
+    assert h.data['turn_id'] == 'turn-0002'
+    assert len(h.data['injected']) == 1
+    assert len(h.data['near_misses']) == 10
+    assert h.data['near_misses'][0]['id'] == 'rec_drop_12'
+
+
+def test_pin_and_flag_apis_and_auth_check(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm4_pin_flag'
+
+    mr.ingest_turn_extraction(
+        sid, 1,
+        state={'onstage': ['林大夫']},
+        parsed={'facts': [{'content': '药铺柜台下有暗格', 'about': ['药铺', '暗格']}]},
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+    recs = mr.load_records(sid)
+    pc_rec = next(r for r in recs if r['owner'] == '主角')
+
+    h = _TestHandler(sid)
+    # 1. 置顶（带仅相关人物在场时）
+    h._post_memory_record_pin(None, {
+        'session_id': sid,
+        'record_id': pc_rec['id'],
+        'pinned': True,
+        'pin_when_present': True,
+    })
+    assert h.status == 200
+    assert h.data['record']['pinned'] is True
+    assert h.data['record']['pin_when_present'] is True
+
+    # 2. 标错并附一句更正 -> 生成 player_correction 事实
+    h._post_memory_record_flag(None, {
+        'session_id': sid,
+        'record_id': pc_rec['id'],
+        'flagged_wrong': True,
+        'correction': '暗格其实在后院柴房里',
+    })
+    assert h.status == 200
+    assert h.data['record']['flagged_wrong'] is True
+    assert h.data['correction_fact']['authority'] == 'player_correction'
+    assert h.data['correction_fact']['content'] == '暗格其实在后院柴房里'
+
+    # 3. 未知 record_id 返回 404
+    h._post_memory_record_pin(None, {'session_id': sid, 'record_id': 'rec_missing', 'pinned': True})
+    assert h.status == 404
+
+    # 4. 验证路由表已注册且走现有 Bearer 鉴权（multi-user 开启且无 token 时返回 401）
+    assert '/api/memory/injection' in Handler._GET_ROUTES
+    assert '/api/memory/record/pin' in Handler._POST_ROUTES
+    assert '/api/memory/record/flag' in Handler._POST_ROUTES
+
+    monkeypatch.setattr(
+        'server.begin_request_user_context',
+        lambda path, method, headers: (None, None, bool(headers.get('Authorization'))),
+    )
+
+    class _RealAuthHandler(Handler):
+        def __init__(self):
+            self.headers = {}
+            self.client_address = ('127.0.0.1', 8000)
+            self.status = None
+            self.data = None
+        def _send(self, status, payload):
+            self.status = status
+            self.data = payload
+            return payload
+
+    unauth = _RealAuthHandler()
+    unauth.path = f'/api/memory/injection?session_id={sid}'
+    unauth.do_GET()
+    assert unauth.status == 401

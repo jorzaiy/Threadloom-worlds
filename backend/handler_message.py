@@ -1212,6 +1212,8 @@ def _finalize_opening_choice(choice, *, session_id, turn_id, ts, client_turn_id,
     state = initialize_opening_choice_state(session_id, choice, persist=False)
     opening_prompt = build_opening_choice_reply(choice)
     context = build_runtime_context(session_id, user_text=opening_prompt)
+    if isinstance((context.get('memory_context') or {}).get('injection_trace'), list):
+        turn_trace['injection_trace'] = context['memory_context']['injection_trace']
     scene = context.get('scene_facts', {})
     arbiter = run_arbiter(opening_prompt, scene)
     arbiter_result = arbiter.get('results', []) if arbiter.get('arbiter_needed') else None
@@ -1536,6 +1538,8 @@ def handle_message(payload: dict[str, Any]) -> dict[str, Any]:
         )
 
     context = build_runtime_context(session_id, user_text=text)
+    if isinstance((context.get('memory_context') or {}).get('injection_trace'), list):
+        turn_trace['injection_trace'] = context['memory_context']['injection_trace']
     if not state:
         state = seed_default_state(session_id)
     scene = context.get('scene_facts', {})

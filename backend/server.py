@@ -749,6 +749,56 @@ class Handler(BaseHTTPRequestHandler):
             payload['records_notices'] = records_notices
         return self._send(200, payload)
 
+    def _get_memory_injection(self, parsed, qs):
+        session_id = self._resolve_scoped_session((qs.get('session_id') or [''])[0], allow_missing=True)
+        if session_id is None:
+            return
+        from runtime_store import load_meta, load_turn_trace, session_paths
+        raw_turn = (qs.get('turn') or [''])[0].strip()
+        turn_id = ''
+        turn_num = 0
+        if raw_turn:
+            if raw_turn.isdigit():
+                turn_num = int(raw_turn)
+                turn_id = f'turn-{turn_num:04d}'
+            else:
+                turn_id = raw_turn
+                if raw_turn.startswith('turn-') and raw_turn[5:].isdigit():
+                    turn_num = int(raw_turn[5:])
+        else:
+            meta = load_meta(session_id)
+            last_num = int((meta or {}).get('last_turn_id', 0) or 0)
+            if last_num > 0:
+                turn_num = last_num
+                turn_id = f'turn-{last_num:04d}'
+            else:
+                trace_dir = session_paths(session_id)['trace_dir']
+                if trace_dir.exists():
+                    files = sorted(trace_dir.glob('turn-*.json'))
+                    if files:
+                        turn_id = files[-1].stem
+                        if turn_id[5:].isdigit():
+                            turn_num = int(turn_id[5:])
+
+        trace = load_turn_trace(session_id, turn_id) if turn_id else {}
+        injection_trace = trace.get('injection_trace', []) if isinstance(trace, dict) else []
+        if not isinstance(injection_trace, list):
+            injection_trace = []
+        injected = [it for it in injection_trace if it.get('injected')]
+        near_misses = sorted(
+            [it for it in injection_trace if not it.get('injected')],
+            key=lambda it: float(it.get('score', 0.0) or 0.0),
+            reverse=True,
+        )[:10]
+        return self._send(200, {
+            'session_id': session_id,
+            'turn': turn_num,
+            'turn_id': turn_id,
+            'injected': injected,
+            'near_misses': near_misses,
+            'injection_trace': injection_trace,
+        })
+
     def _get_history(self, parsed, qs):
         session_id = self._resolve_scoped_session((qs.get('session_id') or [''])[0], allow_missing=True)
         if session_id is None:
@@ -904,6 +954,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/auth/me': _get_auth_me,
         '/api/history': _get_history,
         '/api/memory': _get_memory,
+        '/api/memory/injection': _get_memory_injection,
         '/api/entity': _get_entity,
         '/api/world-bible': _get_world_bible,
         '/': _get_index,
@@ -1022,6 +1073,48 @@ class Handler(BaseHTTPRequestHandler):
             save_simple_state(session_id, state_in)
             updated = load_simple_state(session_id)
         return self._send(200, {'session_id': session_id, 'state': updated})
+
+    def _post_memory_record_pin(self, parsed, payload):
+        session_id = self._resolve_scoped_session(payload.get('session_id', ''), allow_missing=False)
+        if session_id is None:
+            return
+        record_id = str(payload.get('record_id', '') or '').strip()
+        if not record_id:
+            return self._invalid_input('record_id is required')
+        pinned = bool(payload.get('pinned', True))
+        pin_when_present = bool(payload.get('pin_when_present', False))
+        from memory_records import set_record_pin
+        with self._session_lock(session_id):
+            updated = set_record_pin(
+                session_id,
+                record_id,
+                pinned=pinned,
+                pin_when_present=pin_when_present,
+            )
+        if updated is None:
+            return self._send(404, {'error': {'code': 'NOT_FOUND', 'message': 'record not found'}})
+        return self._send(200, {'ok': True, 'session_id': session_id, 'record': updated})
+
+    def _post_memory_record_flag(self, parsed, payload):
+        session_id = self._resolve_scoped_session(payload.get('session_id', ''), allow_missing=False)
+        if session_id is None:
+            return
+        record_id = str(payload.get('record_id', '') or '').strip()
+        if not record_id:
+            return self._invalid_input('record_id is required')
+        flagged_wrong = bool(payload.get('flagged_wrong', True))
+        correction = str(payload.get('correction', '') or '').strip()
+        from memory_records import set_record_flag
+        with self._session_lock(session_id):
+            res = set_record_flag(
+                session_id,
+                record_id,
+                flagged_wrong=flagged_wrong,
+                correction=correction,
+            )
+        if res is None:
+            return self._send(404, {'error': {'code': 'NOT_FOUND', 'message': 'record not found'}})
+        return self._send(200, {'ok': True, 'session_id': session_id, **res})
 
     def _post_memory_turn_summary(self, parsed, payload):
         session_id = self._resolve_scoped_session(payload.get('session_id', ''), allow_missing=False)
@@ -1638,6 +1731,8 @@ class Handler(BaseHTTPRequestHandler):
         '/api/memory/big-summary/regenerate': _post_memory_big_summary_regenerate,
         '/api/memory/super-summary': _post_memory_super_summary,
         '/api/memory/super-summary/regenerate': _post_memory_super_summary_regenerate,
+        '/api/memory/record/pin': _post_memory_record_pin,
+        '/api/memory/record/flag': _post_memory_record_flag,
         '/api/session-audit': _post_session_audit,
         '/api/character/select': _post_character_select,
         '/api/character/delete': _post_character_delete,
