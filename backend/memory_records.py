@@ -866,12 +866,21 @@ def _sync_secrets_items(
                 })
 
         if deactivate_missing:
+            known_secret_fact_to_group = {
+                make_fact_id('inferred', r['content'], salt=r['secret_group_id']): r['secret_group_id']
+                for r in r_store['items']
+                if r.get('origin') == 'secret' and r.get('secret_role') in {'owner', 'knower'} and r.get('secret_group_id')
+            }
             for r in r_store['items']:
                 if r.get('origin') == 'secret' and r['id'] not in active_rec_ids:
                     if r.get('active', True):
                         r['active'] = False
                         changed = True
             for f in f_store['items']:
+                if not f.get('origin') and f['id'] in known_secret_fact_to_group:
+                    f['origin'] = 'secret'
+                    f['secret_group_id'] = known_secret_fact_to_group[f['id']]
+                    changed = True
                 if f.get('origin') == 'secret' and f['id'] not in active_fact_ids:
                     if f.get('active', True):
                         f['active'] = False

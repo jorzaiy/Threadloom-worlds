@@ -728,6 +728,27 @@ def test_post_memory_state_clear_secrets_deactivates_world_fact_and_preserves_re
     assert {f['id']: f['source_refs'] for f in facts_after if f.get('origin') == 'secret'} == facts_before
 
 
+def test_legacy_secret_world_fact_without_origin_gets_backfilled_and_deactivated(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_legacy_fact_origin'
+    secret = {'content': '旧版秘密内容', 'owner': '掌柜', 'knowers': [], 'misbelief': {}, 'suspects': {}}
+    mr.sync_state_secrets_to_records(sid, [secret], turn=1, reply_hash='h1')
+
+    # 模拟 8e0b881 之前写入的旧 world_fact：去掉 origin 和 secret_group_id
+    f_store = mr.load_world_facts_store(sid)
+    for f in f_store['items']:
+        f['origin'] = ''
+        f['secret_group_id'] = ''
+    mr.save_world_facts_store(sid, f_store)
+
+    # 停用时应自动补齐 origin='secret' 并置 active=False
+    mr.sync_state_secrets_to_records(sid, [], turn=2, reply_hash='h2')
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1
+    assert facts[0]['origin'] == 'secret'
+    assert facts[0]['active'] is False
+
+
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_malformed'
