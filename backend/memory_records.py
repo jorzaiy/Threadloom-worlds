@@ -713,12 +713,13 @@ def _sync_secrets_items(
             if r.get('origin') == 'secret' and r.get('secret_role') in {'owner', 'knower'} and r.get('secret_group_id')
         }
         changed = False
-        active_group_ids: set[str] = set()
+        active_rec_ids: set[str] = set()
         active_fact_ids: set[str] = set()
 
         def _upsert_secret_rec(rec_payload: dict) -> None:
             nonlocal changed
             rid = rec_payload['id']
+            active_rec_ids.add(rid)
             existing = rec_by_id.get(rid)
             if existing is not None:
                 if not existing.get('active', True):
@@ -737,7 +738,6 @@ def _sync_secrets_items(
             owner = canonical_owner(str(sec.get('owner', '') or '').strip())
             about = [owner] if owner else []
             group_id = existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
-            active_group_ids.add(group_id)
 
             # 真相本身 -> world_facts（已存在则恢复 active 并按 turn_id 追加 ref）
             fid = make_fact_id('inferred', content, salt=group_id)
@@ -867,7 +867,7 @@ def _sync_secrets_items(
 
         if deactivate_missing:
             for r in r_store['items']:
-                if r.get('origin') == 'secret' and r.get('secret_group_id') not in active_group_ids:
+                if r.get('origin') == 'secret' and r['id'] not in active_rec_ids:
                     if r.get('active', True):
                         r['active'] = False
                         changed = True

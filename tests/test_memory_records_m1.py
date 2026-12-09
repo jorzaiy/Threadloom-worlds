@@ -596,6 +596,42 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     assert not any(it['content'] == '掌柜袖中藏着令牌' for it in res_kn['injected_items'])
 
 
+def test_secret_partial_removal_deactivates_only_removed_records_by_id(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_secret_partial_id'
+    mr.sync_state_secrets_to_records(sid, [{
+        'content': '暗门通往城外废窑',
+        'owner': '掌柜',
+        'knowers': ['小六子', '捕快'],
+        'misbelief': {'主角': '以为暗门只是储物柜'},
+        'suspects': {},
+    }], turn=1, reply_hash='h1')
+
+    # 第 2 轮：secret 保留，但 misbelief 清空、捕快从 knowers 移除
+    mr.sync_state_secrets_to_records(sid, [{
+        'content': '暗门通往城外废窑',
+        'owner': '掌柜',
+        'knowers': ['小六子'],
+        'misbelief': {},
+        'suspects': {},
+    }], turn=2, reply_hash='h2')
+
+    by_owner = {r['owner']: r for r in mr.load_records(sid) if r.get('origin') == 'secret'}
+    assert by_owner['掌柜']['active'] is True
+    assert by_owner['小六子']['active'] is True
+    assert by_owner['捕快']['active'] is False
+    assert by_owner['主角']['active'] is False
+    assert all(f['active'] is True for f in mr.load_world_facts(sid) if f.get('origin') == 'secret')
+
+    res = mr.recall_memory_for_turn(
+        sid, query='暗门 储物柜', state={'onstage': ['掌柜', '捕快'], 'location': '客栈'}, current_turn=3, baseline_facts=[],
+    )
+    injected_ids = {it['id'] for it in res['injected_items']}
+    assert by_owner['捕快']['id'] not in injected_ids
+    assert by_owner['主角']['id'] not in injected_ids
+    assert by_owner['掌柜']['id'] in injected_ids
+
+
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_malformed'
