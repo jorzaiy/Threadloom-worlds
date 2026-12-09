@@ -680,6 +680,54 @@ def test_secret_partial_removal_deactivates_only_removed_records_by_id(tmp_path,
     assert h_err.data['state']['goal'] == '验证容错'
 
 
+def test_post_memory_state_clear_secrets_deactivates_world_fact_and_preserves_refs(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_state_clear_refs'
+    secret = {
+        'content': '暗门钥匙藏在账房砚台下',
+        'owner': '掌柜',
+        'knowers': ['小六子'],
+        'misbelief': {'主角': '以为钥匙在柜台抽屉'},
+        'suspects': {},
+    }
+    sm.save_simple_state(sid, {
+        'time': '夜', 'location': '客栈', 'onstage': ['掌柜'], 'goal': '查案', 'risks': [], 'items': [],
+        'secrets': [secret],
+    })
+    mr.sync_state_secrets_to_records(sid, [secret], turn=1, reply_hash='h1')
+
+    recs_before = {r['id']: list(r['source_refs']) for r in mr.load_records(sid) if r.get('origin') == 'secret'}
+    facts_before = {f['id']: list(f['source_refs']) for f in mr.load_world_facts(sid) if f.get('origin') == 'secret'}
+    assert recs_before and facts_before
+
+    class _DummyStateHandler(Handler):
+        def __init__(self):
+            self.headers = {'Authorization': 'Bearer t'}
+            self.client_address = ('127.0.0.1', 8000)
+            self.status = None
+            self.data = None
+        def _resolve_scoped_session(self, raw, allow_missing=False):
+            return raw or sid
+        def _send(self, status, payload):
+            self.status = status
+            self.data = payload
+            return payload
+
+    h = _DummyStateHandler()
+    h._post_memory_state(None, {
+        'session_id': sid,
+        'state': {**sm.load_simple_state(sid), 'secrets': []},
+    })
+    assert h.status == 200
+
+    recs_after = mr.load_records(sid)
+    facts_after = mr.load_world_facts(sid)
+    assert all(r['active'] is False for r in recs_after if r.get('origin') == 'secret')
+    assert all(f['active'] is False for f in facts_after if f.get('origin') == 'secret')
+    assert {r['id']: r['source_refs'] for r in recs_after if r.get('origin') == 'secret'} == recs_before
+    assert {f['id']: f['source_refs'] for f in facts_after if f.get('origin') == 'secret'} == facts_before
+
+
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_malformed'
