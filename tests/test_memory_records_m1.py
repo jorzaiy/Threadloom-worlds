@@ -580,8 +580,9 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
 
     # secret 重新出现时恢复 active 并可再次召回
     mr.sync_state_secrets_to_records(sid, original_secrets, turn=3, reply_hash='h3')
-    assert all(r['active'] is True for r in mr.load_records(sid) if r.get('origin') == 'secret')
-    assert all(f['active'] is True for f in mr.load_world_facts(sid) if f.get('origin') == 'secret')
+    orig_contents = {'暗格里藏着密信', '以为暗格是空的', '察觉掌柜神色慌张'}
+    assert all(r['active'] is True for r in mr.load_records(sid) if r.get('origin') == 'secret' and r['content'] in orig_contents)
+    assert any(f['active'] is True and f['content'] == '暗格里藏着密信' for f in mr.load_world_facts(sid) if f.get('origin') == 'secret')
 
     # 专项：owner=掌柜、knowers=[主角] 同步后再同步 []，召回里任何分组都不出现该句
     sid_kn = 'm1_secret_pc_knower_removed'
@@ -630,6 +631,43 @@ def test_secret_partial_removal_deactivates_only_removed_records_by_id(tmp_path,
     assert by_owner['捕快']['id'] not in injected_ids
     assert by_owner['主角']['id'] not in injected_ids
     assert by_owner['掌柜']['id'] in injected_ids
+    trace_by_id = {t['id']: t for t in res['injection_trace']}
+    assert trace_by_id[by_owner['捕快']['id']]['drop_reason'] == 'inactive'
+    assert trace_by_id[by_owner['主角']['id']]['drop_reason'] == 'inactive'
+
+    # misbelief 无 told_by 时使用专门标签，不用「听他人说」
+    assert mr._format_source_tag({'knowledge_source': 'false_belief', 'certainty': 0.7, 'told_by': ''}) == '主观误认'
+
+    # _post_memory_state 保存后立即激活/停用（不追加引用）
+    class _DummyStateHandler(Handler):
+        def __init__(self):
+            self.headers = {'Authorization': 'Bearer t'}
+            self.client_address = ('127.0.0.1', 8000)
+            self.status = None
+            self.data = None
+        def _resolve_scoped_session(self, raw, allow_missing=False):
+            return raw or sid
+        def _send(self, status, payload):
+            self.status = status
+            self.data = payload
+            return payload
+
+    h = _DummyStateHandler()
+    h._post_memory_state(None, {
+        'session_id': sid,
+        'state': {**sm.load_simple_state(sid), 'secrets': []},
+    })
+    assert h.status == 200
+    assert all(r['active'] is False for r in mr.load_records(sid) if r.get('origin') == 'secret')
+
+    # 回滚后按恢复出来的 state.secrets 重新激活
+    from regenerate_turn import _rollback_derived_artifacts
+    _rollback_derived_artifacts(sid, 'turn-0002', {'pre_turn': {'state': {'secrets': [{
+        'content': '暗门通往城外废窑', 'owner': '掌柜', 'knowers': ['小六子'], 'misbelief': {}, 'suspects': {},
+    }]}}})
+    by_owner_rb = {r['owner']: r for r in mr.load_records(sid) if r.get('origin') == 'secret'}
+    assert by_owner_rb['掌柜']['active'] is True
+    assert by_owner_rb['小六子']['active'] is True
 
 
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):

@@ -1549,9 +1549,14 @@ def _format_source_tag(rec: dict) -> str:
         return '亲眼所见，确信' if cert >= 0.8 else '亲历所见'
     if src == 'read':
         return '亲眼读到，可信'
-    if src in {'told', 'false_belief'}:
+    if src == 'told':
         conf = '确信' if cert >= 0.8 else ('半信半疑' if cert >= 0.45 else '将信将疑')
         return f'听{told_by or "他人"}说，{conf}'
+    if src == 'false_belief':
+        if told_by:
+            conf = '确信' if cert >= 0.8 else ('半信半疑' if cert >= 0.45 else '将信将疑')
+            return f'听{told_by}说，{conf}'
+        return '主观误认'
     if src == 'inferred':
         return '自行推断，存疑' if cert < 0.6 else '推断所得'
     if src == 'rumor':
@@ -1612,9 +1617,17 @@ def recall_memory_for_turn(
 
     # 1. 过滤 records 候选池
     for rec in records:
-        if not rec.get('active', True):
-            continue
         owner = canonical_owner(rec.get('owner', ''))
+        if not rec.get('active', True):
+            trace_items.append({
+                'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],
+                'about': rec.get('about', []), 'knowledge_source': rec.get('knowledge_source', ''),
+                'certainty': rec.get('certainty', 0.5), 'block': '【召回记忆】',
+                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': bool(rec.get('pinned')), 'flagged_wrong': bool(rec.get('flagged_wrong')),
+                'injected': False, 'drop_reason': 'inactive',
+            })
+            continue
         if rec.get('flagged_wrong'):
             trace_items.append({
                 'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],

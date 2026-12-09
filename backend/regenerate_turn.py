@@ -245,6 +245,15 @@ def _rollback_derived_artifacts(session_id: str, target_turn_id: str, turn_trace
         restored_state = pre_state if isinstance(pre_state, dict) else load_simple_state(session_id)
 
     save_simple_state(session_id, restored_state)
+    try:
+        try:
+            from .memory_records import is_records_enabled, sync_state_secrets_to_records
+        except ImportError:
+            from memory_records import is_records_enabled, sync_state_secrets_to_records
+        if is_records_enabled():
+            sync_state_secrets_to_records(session_id, (restored_state or {}).get('secrets', []), turn=0)
+    except Exception:
+        logger.warning('SECRET_SYNC_ON_ROLLBACK_FAILED session=%s', session_id, exc_info=True)
 
     # 4. 如果 turn 落在某份大总结的范围内，把那份大总结标记为 stale=true
     bigs = load_big_summaries(session_id)
