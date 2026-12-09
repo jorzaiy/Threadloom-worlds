@@ -669,6 +669,16 @@ def test_secret_partial_removal_deactivates_only_removed_records_by_id(tmp_path,
     assert by_owner_rb['掌柜']['active'] is True
     assert by_owner_rb['小六子']['active'] is True
 
+    # _post_memory_state 中同步异常时只记 warning，不阻塞保存返回 200
+    monkeypatch.setattr('memory_records.sync_state_secrets_to_records', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('boom')))
+    h_err = _DummyStateHandler()
+    h_err._post_memory_state(None, {
+        'session_id': sid,
+        'state': {**sm.load_simple_state(sid), 'goal': '验证容错'},
+    })
+    assert h_err.status == 200
+    assert h_err.data['state']['goal'] == '验证容错'
+
 
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)

@@ -1078,7 +1078,10 @@ class Handler(BaseHTTPRequestHandler):
             updated = load_simple_state(session_id)
             from memory_records import is_records_enabled, sync_state_secrets_to_records
             if is_records_enabled():
-                sync_state_secrets_to_records(session_id, updated.get('secrets', []), turn=0)
+                try:
+                    sync_state_secrets_to_records(session_id, updated.get('secrets', []), turn=0)
+                except Exception:
+                    logger.warning('SECRET_SYNC_ON_STATE_SAVE_FAILED session=%s', session_id, exc_info=True)
         return self._send(200, {'session_id': session_id, 'state': updated})
 
     def _post_memory_record_pin(self, parsed, payload):
