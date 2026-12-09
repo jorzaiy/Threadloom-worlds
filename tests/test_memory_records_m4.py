@@ -176,3 +176,24 @@ def test_injection_prune_rollback_numeric_sort_and_canonical_owner(tmp_path, mon
     from regenerate_turn import _rollback_derived_artifacts
     _rollback_derived_artifacts(sid, 'turn-0009', {'pre_turn': {'state': {}}})
     assert sorted(p.name for p in tdir.glob('injection-*.json')) == ['injection-0002.json']
+
+
+def test_injection_near_misses_excludes_inactive_offstage_flagged(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm4_near_miss_filter'
+    save_meta(sid, {'last_turn_id': 1})
+    trace_items = [
+        {'id': 'r_inact', 'kind': 'record', 'content': '停用', 'score': 0.9, 'injected': False, 'drop_reason': 'inactive'},
+        {'id': 'r_off', 'kind': 'record', 'content': '不在场', 'score': 0.8, 'injected': False, 'drop_reason': 'offstage'},
+        {'id': 'r_flag', 'kind': 'record', 'content': '标错', 'score': 0.7, 'injected': False, 'drop_reason': 'flagged_wrong'},
+        {'id': 'r_quota', 'kind': 'record', 'content': '配额', 'score': 0.4, 'injected': False, 'drop_reason': 'quota'},
+        {'id': 'r_qpin', 'kind': 'record', 'content': '置顶配额', 'score': 0.3, 'injected': False, 'drop_reason': 'quota_pinned'},
+        {'id': 'r_qtot', 'kind': 'record', 'content': '总预算', 'score': 0.2, 'injected': False, 'drop_reason': 'quota_total_budget'},
+        {'id': 'r_dedup', 'kind': 'record', 'content': '去重', 'score': 0.1, 'injected': False, 'drop_reason': 'dedup'},
+    ]
+    save_turn_trace(sid, 'turn-0001', {'turn_id': 'turn-0001', 'injection_trace': trace_items})
+
+    h = _TestHandler(sid)
+    h._get_memory_injection(None, {'session_id': [sid], 'turn': ['1']})
+    assert h.status == 200
+    assert [it['id'] for it in h.data['near_misses']] == ['r_quota', 'r_qpin', 'r_qtot', 'r_dedup']

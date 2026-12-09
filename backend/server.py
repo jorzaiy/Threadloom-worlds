@@ -788,8 +788,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(injection_trace, list):
             injection_trace = []
         injected = [it for it in injection_trace if it.get('injected')]
+        _near_miss_reasons = {'quota', 'quota_pinned', 'quota_total_budget', 'dedup'}
         near_misses = sorted(
-            [it for it in injection_trace if not it.get('injected')],
+            [
+                it for it in injection_trace
+                if not it.get('injected') and it.get('drop_reason') in _near_miss_reasons
+            ],
             key=lambda it: float(it.get('score', 0.0) or 0.0),
             reverse=True,
         )[:10]
