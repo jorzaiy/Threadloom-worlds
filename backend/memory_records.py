@@ -242,6 +242,9 @@ def _normalize_world_fact(raw: dict) -> dict:
         'source_refs': list(raw.get('source_refs', []) or []),
         'conflict_with': str(raw.get('conflict_with', '') or '').strip(),
         'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
+        'origin': str(raw.get('origin', '') or '').strip(),
+        'secret_group_id': str(raw.get('secret_group_id', '') or '').strip(),
+        'active': bool(raw.get('active', True)),
     }
 
 
@@ -711,6 +714,7 @@ def _sync_secrets_items(
         }
         changed = False
         active_group_ids: set[str] = set()
+        active_fact_ids: set[str] = set()
 
         def _upsert_secret_rec(rec_payload: dict) -> None:
             nonlocal changed
@@ -735,10 +739,18 @@ def _sync_secrets_items(
             group_id = existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
             active_group_ids.add(group_id)
 
-            # 真相本身 -> world_facts（已存在则按 turn_id 追加 ref）
+            # 真相本身 -> world_facts（已存在则恢复 active 并按 turn_id 追加 ref）
             fid = make_fact_id('inferred', content, salt=group_id)
+            active_fact_ids.add(fid)
             existing_fact = fact_by_id.get(fid)
             if existing_fact is not None:
+                if not existing_fact.get('active', True):
+                    existing_fact['active'] = True
+                    changed = True
+                if not existing_fact.get('origin'):
+                    existing_fact['origin'] = 'secret'
+                    existing_fact['secret_group_id'] = group_id
+                    changed = True
                 if _append_source_refs_by_turn(existing_fact, source_refs):
                     changed = True
             else:
@@ -748,6 +760,9 @@ def _sync_secrets_items(
                     'about': about,
                     'authority': 'inferred',
                     'source_refs': copy.deepcopy(source_refs),
+                    'origin': 'secret',
+                    'secret_group_id': group_id,
+                    'active': True,
                 })
                 f_store['items'].append(norm_fact)
                 fact_by_id[fid] = norm_fact
@@ -855,6 +870,11 @@ def _sync_secrets_items(
                 if r.get('origin') == 'secret' and r.get('secret_group_id') not in active_group_ids:
                     if r.get('active', True):
                         r['active'] = False
+                        changed = True
+            for f in f_store['items']:
+                if f.get('origin') == 'secret' and f['id'] not in active_fact_ids:
+                    if f.get('active', True):
+                        f['active'] = False
                         changed = True
 
         if mark_migrated and not r_store.get('migrated_secrets'):
@@ -1581,10 +1601,10 @@ def recall_memory_for_turn(
     if location in {'待确认', '未明'}:
         location = ''
 
-    # 收集主角已知内容集合（用于判断 world_facts 主角是否已知）
+    # 收集主角已知内容集合（用于判断 world_facts 主角是否已知，排除 inactive）
     pc_known_contents = {
         r['content'] for r in records
-        if not r.get('flagged_wrong') and is_protagonist_alias(r.get('owner', '')) and r.get('truth') is not False
+        if r.get('active', True) and not r.get('flagged_wrong') and is_protagonist_alias(r.get('owner', '')) and r.get('truth') is not False
     }
 
     trace_items: list[dict] = []
@@ -1621,6 +1641,8 @@ def recall_memory_for_turn(
     not_known_count = 0
     fixed_norm = _fr_norm(fixed_layer_text) if fixed_layer_text else ''
     for fact in all_world_facts:
+        if not fact.get('active', True):
+            continue
         auth = fact.get('authority', 'inferred')
         if auth in {'card', 'lorebook'} and fixed_norm:
             fact_norm = _fr_norm(fact['content'])

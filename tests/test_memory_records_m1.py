@@ -566,14 +566,34 @@ def test_secrets_migration_and_readonly_view(tmp_path, monkeypatch):
     mem_ctx = sm.build_memory_context(sid)
     assert '暗格里其实是一枚玉玺' in mem_ctx['state_block']
 
-    # summarizer 删掉 secret 后，对应记录标为 inactive、不召回
+    # summarizer 删掉 secret 后，对应记录和 world_fact 都标为 inactive、任何分组都不再召回
     mr.sync_state_secrets_to_records(sid, [], turn=2, reply_hash='h2')
     secret_recs = [r for r in mr.load_records(sid) if r.get('origin') == 'secret']
+    secret_facts = [f for f in mr.load_world_facts(sid) if f.get('origin') == 'secret']
     assert secret_recs and all(r['active'] is False for r in secret_recs)
+    assert secret_facts and all(f['active'] is False for f in secret_facts)
     recall_after_del = mr.recall_memory_for_turn(
         sid, query='暗格 密信', state={'onstage': ['掌柜'], 'location': '客栈'}, current_turn=3, baseline_facts=[],
     )
-    assert not any(it['id'] in {r['id'] for r in secret_recs} for it in recall_after_del['injected_items'])
+    assert not any(it['content'] == '暗格里藏着密信' for it in recall_after_del['injected_items'])
+    assert '暗格里藏着密信' not in recall_after_del['recall_block']
+
+    # secret 重新出现时恢复 active 并可再次召回
+    mr.sync_state_secrets_to_records(sid, original_secrets, turn=3, reply_hash='h3')
+    assert all(r['active'] is True for r in mr.load_records(sid) if r.get('origin') == 'secret')
+    assert all(f['active'] is True for f in mr.load_world_facts(sid) if f.get('origin') == 'secret')
+
+    # 专项：owner=掌柜、knowers=[主角] 同步后再同步 []，召回里任何分组都不出现该句
+    sid_kn = 'm1_secret_pc_knower_removed'
+    mr.sync_state_secrets_to_records(sid_kn, [{
+        'content': '掌柜袖中藏着令牌', 'owner': '掌柜', 'knowers': ['主角'], 'misbelief': {}, 'suspects': {},
+    }], turn=1, reply_hash='h1')
+    mr.sync_state_secrets_to_records(sid_kn, [], turn=2, reply_hash='h2')
+    res_kn = mr.recall_memory_for_turn(
+        sid_kn, query='掌柜 令牌', state={'onstage': ['掌柜'], 'location': '客栈'}, current_turn=3, baseline_facts=[],
+    )
+    assert '掌柜袖中藏着令牌' not in res_kn['recall_block']
+    assert not any(it['content'] == '掌柜袖中藏着令牌' for it in res_kn['injected_items'])
 
 
 def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch):
