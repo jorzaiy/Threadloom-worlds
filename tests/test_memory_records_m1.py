@@ -164,6 +164,37 @@ def test_turn_summary_truncated_in_told_recovers_base_and_logs_warning(tmp_path,
     )
 
 
+def test_ingest_truncates_facts_and_told_by_extract_limits(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr(
+        'memory_records.load_runtime_config',
+        lambda: {'memory': {'records_enabled': True, 'extract_max_facts': 3, 'extract_max_told': 2}},
+    )
+    sid = 'm1_extract_limits'
+    stats = mr.ingest_turn_extraction(
+        sid,
+        1,
+        state={'onstage': ['老掌柜']},
+        parsed={
+            'facts': [{'content': f'事实{i}', 'about': ['明德堂']} for i in range(5)],
+            'told': [
+                {'speaker': '老掌柜', 'listener': '主角', 'content': f'告知{i}', 'speaker_believes': True}
+                for i in range(4)
+            ],
+        },
+        reply_hash='h_lim',
+    )
+    assert stats['facts_truncated_by_limit'] == 2
+    assert stats['told_truncated_by_limit'] == 2
+    assert stats['facts_written'] == 3
+    assert stats['told_written'] == 2
+    wfs = mr.load_world_facts(sid)
+    assert [w['content'] for w in wfs] == ['事实0', '事实1', '事实2']
+    recs = mr.load_records(sid)
+    told_recs = [r for r in recs if r['knowledge_source'] == 'told']
+    assert [r['content'] for r in told_recs] == ['告知0', '告知1']
+
+
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_onstage'

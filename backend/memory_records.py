@@ -117,6 +117,20 @@ def is_conflict_downgrade_enabled() -> bool:
         return False
 
 
+def get_extract_limits() -> tuple[int, int]:
+    """读取每轮抽取上限 (extract_max_facts, extract_max_told)，默认 (6, 4)。"""
+    try:
+        cfg = load_runtime_config() or {}
+        mem = cfg.get('memory', {}) or {}
+        raw_facts = mem.get('extract_max_facts', 6)
+        raw_told = mem.get('extract_max_told', 4)
+        max_facts = max(0, int(6 if raw_facts is None else raw_facts))
+        max_told = max(0, int(4 if raw_told is None else raw_told))
+        return max_facts, max_told
+    except Exception:
+        return 6, 4
+
+
 def _memory_dir(session_id: str) -> Path:
     d = resolve_session_dir(session_id, create=True) / 'memory'
     d.mkdir(parents=True, exist_ok=True)
@@ -1076,6 +1090,8 @@ def ingest_turn_extraction(
         'lies_modeled': 0,
         'corrections_written': 0,
         'corrections_blocked_card': 0,
+        'facts_truncated_by_limit': 0,
+        'told_truncated_by_limit': 0,
     }
 
     with _RECORDS_LOCK:
@@ -1138,8 +1154,13 @@ def ingest_turn_extraction(
                 }))
                 stats['corrections_written'] += 1
 
+        max_facts, max_told = get_extract_limits()
+
         # 2. 预先收集本轮 told[] 中判定为 speaker_believes=false 的谎言及其 listener
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
+        if isinstance(raw_told, list) and len(raw_told) > max_told:
+            stats['told_truncated_by_limit'] = len(raw_told) - max_told
+            raw_told = raw_told[:max_told]
         same_turn_lie_items: list[tuple[str, list[str], str]] = []
         if isinstance(raw_told, list):
             for item in raw_told:
@@ -1159,6 +1180,9 @@ def ingest_turn_extraction(
 
         # 3. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
         raw_facts = parsed.get('facts') if isinstance(parsed, dict) else None
+        if isinstance(raw_facts, list) and len(raw_facts) > max_facts:
+            stats['facts_truncated_by_limit'] = len(raw_facts) - max_facts
+            raw_facts = raw_facts[:max_facts]
         if isinstance(raw_facts, list):
             for idx, item in enumerate(raw_facts):
                 if isinstance(item, str):
@@ -1244,7 +1268,6 @@ def ingest_turn_extraction(
                     }))
 
         # 3. told[] -> 校验 speaker & listener 都在场，处理说谎与权威冲突降级
-        raw_told = parsed.get('told') if isinstance(parsed, dict) else None
         if isinstance(raw_told, list):
             for idx, item in enumerate(raw_told):
                 if not isinstance(item, dict):

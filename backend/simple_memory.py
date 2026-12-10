@@ -31,6 +31,7 @@ try:
     from runtime_store import load_history_turn_pair
     from memory_records import (
         cleanup_records_from_turn,
+        get_extract_limits,
         ingest_turn_extraction,
         is_records_enabled,
         migrate_secrets_if_needed,
@@ -52,6 +53,7 @@ except ImportError:
     from .runtime_store import load_history_turn_pair
     from .memory_records import (
         cleanup_records_from_turn,
+        get_extract_limits,
         ingest_turn_extraction,
         is_records_enabled,
         migrate_secrets_if_needed,
@@ -772,10 +774,11 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         narrator_reply=narrator_reply,
     )
     if is_records_enabled():
+        max_facts, max_told = get_extract_limits()
         user_prompt += (
             "\n\n7. 结构化记忆抽取（供代码校验落盘）：\n"
-            "   - facts：仅记录本轮在场所有人都能亲眼看到或亲耳听到的公开客观事实，每项 {\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"]}；只有部分人知道或未公开的事不要写进 facts，应写进 told 或 secrets；无则 []。\n"
-            "   - told：本轮对话中明确发生的信息告知，每项 {\"speaker\": \"说话者\", \"listener\": \"听者\", \"content\": \"告知内容\", \"speaker_believes\": true/false/\"unknown\"}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。\n"
+            f"   - facts：仅记录本轮在场所有人都能亲眼看到或亲耳听到的公开客观事实，只记对后续剧情发展、人物关系或线索推进有用的关键事实（最多 {max_facts} 条），每项 {{\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"]}}；只有部分人知道或未公开的事不要写进 facts，应写进 told 或 secrets；无则 []。\n"
+            f"   - told：本轮对话中明确发生的信息告知，只记对后续剧情有用的重要告知（最多 {max_told} 条），每项 {{\"speaker\": \"说话者\", \"listener\": \"听者\", \"content\": \"告知内容\", \"speaker_believes\": true/false/\"unknown\"}}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。\n"
             "   - corrections：玩家本轮明确纠正的设定（如“【设定】玩家纠正：...”），每项 {\"content\": \"纠正内容\", \"about\": [\"涉及实体\"]}；无则 []。\n"
             "请在输出 JSON 时务必先完整输出原有的 \"summary\" 和 \"state\" 字段，再在顶层最后依次输出 \"facts\"、\"told\"、\"corrections\" 三个数组字段。"
         )
