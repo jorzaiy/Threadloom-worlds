@@ -197,3 +197,48 @@ def test_injection_near_misses_excludes_inactive_offstage_flagged(tmp_path, monk
     h._get_memory_injection(None, {'session_id': [sid], 'turn': ['1']})
     assert h.status == 200
     assert [it['id'] for it in h.data['near_misses']] == ['r_quota', 'r_qpin', 'r_qtot', 'r_dedup']
+
+
+def test_trace_records_full_untruncated_recall_block(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    sid = 'm4_full_recall_trace'
+    from runtime_store import load_turn_trace, save_turn_trace
+    from narrator_input import build_narrator_input, extract_recall_block
+    from handler_message import _redact_trace_prompt, _trim_trace_text
+
+    long_lines = [f'- （亲眼所见，确信）线索条目{i:03d}：' + ('甲乙丙丁戊己庚辛' * 8) for i in range(60)]
+    recall_body = '以下按人物与来源标注记忆可信度：\n[主角的记忆]\n' + '\n'.join(long_lines)
+    assert len(recall_body) > 4500
+
+    ctx = {
+        'active_preset': {'name': 'world-sim-drama'},
+        'character_card': {'name': '碎影江湖', 'summary': '江湖背景'},
+        'scene_facts': {'location': '明德堂', 'time': '子时', 'onstage_npcs': ['老掌柜']},
+        'memory_context': {
+            'recall_memory_block': recall_body,
+        },
+        'recent_history': [],
+    }
+    sys_prompt, _ = build_narrator_input(ctx, '我推开后门', arbiter_result={}, world_check_block='')
+    expected_block = '【召回记忆】\n' + recall_body
+    assert expected_block in sys_prompt
+
+    extracted = extract_recall_block(sys_prompt)
+    assert extracted == expected_block
+    assert len(extracted) > 4500
+
+    # 即使 system_prompt 在 trace 中被截断到 ~4015 字，recalled_memories_text 仍完整保存
+    trace_payload = {
+        'turn_id': 'turn-0001',
+        'runtime': {
+            'narrator': {
+                'system_prompt': _trim_trace_text(_redact_trace_prompt(sys_prompt)),
+                'recalled_memories_text': extracted,
+            }
+        },
+    }
+    save_turn_trace(sid, 'turn-0001', trace_payload)
+    loaded = load_turn_trace(sid, 'turn-0001')
+    assert len(loaded['runtime']['narrator']['system_prompt']) <= 4020
+    assert loaded['runtime']['narrator']['recalled_memories_text'] == expected_block

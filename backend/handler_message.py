@@ -27,7 +27,7 @@ try:
     from .model_config import resolve_provider_model, load_runtime_config
     from .model_client import call_model
     from .model_client import looks_incomplete_reply, narrator_reply_rejection_reason
-    from .narrator_input import build_narrator_input, prompt_block_stats
+    from .narrator_input import build_narrator_input, extract_recall_block, prompt_block_stats
     from .paths import normalize_session_id
     from .state_fragment import build_state_fragment, build_state_from_fragment, merge_reply_skeleton
     from .state_keeper import StateKeeperCallError, call_state_keeper, call_skeleton_keeper, skeleton_keeper_enabled, retry_possession_keeper
@@ -63,7 +63,7 @@ except ImportError:
     from model_config import resolve_provider_model, load_runtime_config
     from model_client import call_model
     from model_client import looks_incomplete_reply, narrator_reply_rejection_reason
-    from narrator_input import build_narrator_input, prompt_block_stats
+    from narrator_input import build_narrator_input, extract_recall_block, prompt_block_stats
     from paths import normalize_session_id
     from state_fragment import build_state_fragment, build_state_from_fragment, merge_reply_skeleton
     from state_keeper import StateKeeperCallError, call_state_keeper, call_skeleton_keeper, skeleton_keeper_enabled, retry_possession_keeper
@@ -1570,6 +1570,7 @@ def handle_message(payload: dict[str, Any]) -> dict[str, Any]:
     turn_trace['runtime']['narrator'] = {
         'system_prompt': _trim_trace_text(_redact_trace_prompt(system_prompt)),
         'user_prompt': _trim_trace_text(user_prompt),
+        'recalled_memories_text': extract_recall_block(system_prompt),
         'prompt_block_stats': copy.deepcopy(prompt_stats),
         'lorebook_injection': copy.deepcopy(context.get('lorebook_injection', {})) if isinstance(context.get('lorebook_injection', {}), dict) else {},
     }

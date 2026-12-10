@@ -26,6 +26,16 @@ def prompt_block_stats(system_prompt: str) -> list[dict]:
     return stats
 
 
+def extract_recall_block(system_prompt: str) -> str:
+    """从已拼装好的 narrator system_prompt 中提取完整的【召回记忆】原文（不截断）。"""
+    parts = re.split(r'\n\n(?=【)', str(system_prompt or ''))
+    for part in parts:
+        head = part.split('\n', 1)[0].strip()
+        if head == '【召回记忆】':
+            return part
+    return ''
+
+
 def _format_persona_lines(persona: list[dict], limit: int = 4) -> str:
     lines = []
     for item in persona[:limit]:
