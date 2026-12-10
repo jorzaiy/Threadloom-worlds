@@ -100,6 +100,68 @@ def test_turn_summary_user_prompt_byte_identical_when_disabled(tmp_path, monkeyp
     sm.generate_turn_summary(sid, 1)
     assert '结构化记忆抽取' in captured[1]
     assert '"facts"' in captured[1]
+    assert '先完整输出原有的 "summary" 和 "state" 字段' in captured[1]
+
+
+def test_turn_summary_truncated_in_told_recovers_base_and_logs_warning(tmp_path, monkeypatch, caplog):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_truncated_told'
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我推门进屋'},
+        {'role': 'assistant', 'content': '老掌柜低声说铜牌的事不能外传。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+
+    truncated_reply = (
+        '{\n'
+        '  "summary": "陆小环进屋见到老掌柜，得知铜牌需保密。",\n'
+        '  "state": {\n'
+        '    "time": "子时",\n'
+        '    "location": "明德堂",\n'
+        '    "onstage": ["老掌柜"],\n'
+        '    "goal": "保管铜牌",\n'
+        '    "risks": ["六扇门盯梢"],\n'
+        '    "items": [],\n'
+        '    "secrets": [{"content": "玄鸟铜牌由陆小环保管", "owner": "老掌柜", "knowers": ["老掌柜", "主角"], "misbelief": {}, "suspects": {}}]\n'
+        '  },\n'
+        '  "facts": [{"content": "陆小环进入明德堂", "about": ["陆小环", "明德堂"]}],\n'
+        '  "told": [{"speaker": "老掌柜", "listener": "主角", "content": "这铜牌的事千万别让六扇门'
+    )
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (truncated_reply, {}))
+
+    import pytest
+    # 开关关闭时行为与 main 一致：直接抛 ValueError
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': False}})
+    with pytest.raises(ValueError):
+        sm.generate_turn_summary(sid, 1)
+
+    # 开关开启时：抢救 summary 与 state/secrets，丢弃 records 并打 WARNING
+    monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': True}})
+    import hashlib
+    reply_hash = hashlib.sha1('老掌柜低声说铜牌的事不能外传。'.encode('utf-8')).hexdigest()
+    t_rec = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t_rec)
+    caplog.clear()
+    with caplog.at_level('WARNING'):
+        sm._process_turn_summary(sid, t_rec, None)
+
+    saved_turns = sm.load_turn_summaries(sid)
+    assert len(saved_turns) == 1
+    assert saved_turns[0]['status'] == 'ok'
+    assert saved_turns[0]['summary'] == '陆小环进屋见到老掌柜，得知铜牌需保密。'
+    saved_state = sm.load_simple_state(sid)
+    assert len(saved_state.get('secrets', [])) == 1
+    assert saved_state['secrets'][0]['content'] == '玄鸟铜牌由陆小环保管'
+
+    # facts/told 未写入（仅 secrets 同步写入的 origin='secret' 记录，无普通 facts/told 记录）
+    recs = mr.load_records(sid)
+    assert all(r.get('origin') == 'secret' for r in recs)
+    assert not any(r.get('content') == '陆小环进入明德堂' for r in recs)
+    assert any(
+        rec.levelname == 'WARNING' and 'Turn 1' in rec.message and 'truncated' in rec.message
+        for rec in caplog.records
+    )
 
 
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):

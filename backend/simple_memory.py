@@ -641,6 +641,95 @@ def _parse_json_from_reply(text: str) -> dict:
     raise ValueError(f"Could not extract valid JSON object from model reply: {text[:200]}")
 
 
+def _recover_base_summary_from_truncated_json(text: str) -> tuple[Optional[dict], str]:
+    """当输出在 records 扩展字段（facts/told/corrections）处截断时，尝试抢救基础 summary/state。"""
+    s = str(text or '').strip()
+    if s.startswith('```'):
+        s = re.sub(r'^```(?:json)?\s*', '', s)
+        s = re.sub(r'\s*```$', '', s).strip()
+    first = s.find('{')
+    if first == -1:
+        return None, 'no opening brace'
+
+    n = len(s)
+    i = first
+    depth = 0
+    in_str = False
+    escape = False
+    last_top_comma = -1
+    cut_idx = -1
+    cut_key = ''
+
+    while i < n:
+        ch = s[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+
+        if ch == '"':
+            # 检查是否处于顶层对象 (depth == 1) 的键名位置
+            if depth == 1:
+                j = i + 1
+                esc = False
+                while j < n:
+                    cj = s[j]
+                    if esc:
+                        esc = False
+                    elif cj == '\\':
+                        esc = True
+                    elif cj == '"':
+                        break
+                    j += 1
+                if j < n and s[j] == '"':
+                    key_raw = s[i:j + 1]
+                    k = j + 1
+                    while k < n and s[k] in ' \t\r\n':
+                        k += 1
+                    if k < n and s[k] == ':':
+                        try:
+                            key_name = json.loads(key_raw)
+                        except Exception:
+                            key_name = ''
+                        if key_name in {'facts', 'told', 'corrections'}:
+                            cut_idx = last_top_comma if last_top_comma != -1 else i
+                            cut_key = key_name
+                            break
+                    i = j + 1
+                    continue
+            in_str = True
+            i += 1
+            continue
+
+        if ch in '{[':
+            depth += 1
+        elif ch in '}]':
+            depth = max(0, depth - 1)
+        elif ch == ',' and depth == 1:
+            last_top_comma = i
+        i += 1
+
+    if cut_idx == -1:
+        return None, 'truncated before records fields'
+
+    prefix = s[first:cut_idx].rstrip()
+    if prefix.endswith(','):
+        prefix = prefix[:-1].rstrip()
+    candidate = prefix + '\n}'
+    try:
+        data = json.loads(candidate)
+    except Exception as exc:
+        return None, f'prefix recovery failed near {cut_key}: {exc}'
+    if isinstance(data, dict) and ('summary' in data or 'state' in data):
+        return data, f'truncated in/after {cut_key}'
+    return None, f'recovered JSON missing summary/state near {cut_key}'
+
+
 def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optional[dict] = None) -> dict:
     """一次模型调用，同时产出 summary 和 state。"""
     pair = load_history_turn_pair(session_id, turn)
@@ -688,7 +777,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
             "   - facts：仅记录本轮在场所有人都能亲眼看到或亲耳听到的公开客观事实，每项 {\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"]}；只有部分人知道或未公开的事不要写进 facts，应写进 told 或 secrets；无则 []。\n"
             "   - told：本轮对话中明确发生的信息告知，每项 {\"speaker\": \"说话者\", \"listener\": \"听者\", \"content\": \"告知内容\", \"speaker_believes\": true/false/\"unknown\"}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。\n"
             "   - corrections：玩家本轮明确纠正的设定（如“【设定】玩家纠正：...”），每项 {\"content\": \"纠正内容\", \"about\": [\"涉及实体\"]}；无则 []。\n"
-            "请在输出 JSON 的顶层额外包含 \"facts\"、\"told\"、\"corrections\" 三个数组字段。"
+            "请在输出 JSON 时务必先完整输出原有的 \"summary\" 和 \"state\" 字段，再在顶层最后依次输出 \"facts\"、\"told\"、\"corrections\" 三个数组字段。"
         )
     if arbiter_result:
         user_prompt += f"\n\n- 【参考输入】本轮裁定结果：\n{json.dumps(arbiter_result, ensure_ascii=False, indent=2)}"
@@ -700,7 +789,21 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     model_cfg['response_format'] = {'type': 'json_object'}
 
     reply, usage = call_model(model_cfg, system_prompt, user_prompt)
-    parsed = _parse_json_from_reply(reply)
+    records_dropped = False
+    try:
+        parsed = _parse_json_from_reply(reply)
+    except ValueError:
+        if not is_records_enabled():
+            raise
+        recovered, reason = _recover_base_summary_from_truncated_json(reply)
+        if recovered is None:
+            raise
+        logger.warning(
+            'Turn %d summary JSON truncated in records fields (%s); keeping base summary/state and dropping records extraction',
+            turn, reason,
+        )
+        parsed = recovered
+        records_dropped = True
     summary_text = str(parsed.get('summary', '') or '').strip()
     raw_state = parsed.get('state', {}) if isinstance(parsed.get('state'), dict) else {}
 
@@ -761,15 +864,24 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         'model': model_cfg.get('model', ''),
         'updated_at': int(time.time() * 1000),
     }
-    if is_records_enabled():
+    if is_records_enabled() and not records_dropped:
         try:
+            bad_fields = [
+                k for k in ('facts', 'told', 'corrections')
+                if parsed.get(k) is not None and not isinstance(parsed.get(k), list)
+            ]
+            if bad_fields:
+                logger.warning(
+                    'Turn %d records extraction fields %s have invalid non-list types; dropping malformed fields',
+                    turn, bad_fields,
+                )
             out_record['_records_extraction'] = {
                 'facts': parsed.get('facts', []) if isinstance(parsed.get('facts'), list) else [],
                 'told': parsed.get('told', []) if isinstance(parsed.get('told'), list) else [],
                 'corrections': parsed.get('corrections', []) if isinstance(parsed.get('corrections'), list) else [],
             }
-        except Exception:
-            logger.warning('Failed to extract records payload for turn %d; skipping extra fields', turn)
+        except Exception as exc:
+            logger.warning('Failed to extract records payload for turn %d (%s); skipping extra fields', turn, exc)
     return out_record
 
 
