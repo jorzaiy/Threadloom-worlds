@@ -1160,7 +1160,16 @@ def ingest_turn_extraction(
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
         if isinstance(raw_told, list) and len(raw_told) > max_told:
             stats['told_truncated_by_limit'] = len(raw_told) - max_told
-            raw_told = raw_told[:max_told]
+            lie_indices = [
+                i for i, item in enumerate(raw_told)
+                if isinstance(item, dict) and _normalize_truth(item.get('speaker_believes', 'unknown')) is False
+            ]
+            other_indices = [
+                i for i, item in enumerate(raw_told)
+                if not (isinstance(item, dict) and _normalize_truth(item.get('speaker_believes', 'unknown')) is False)
+            ]
+            chosen = sorted((lie_indices + other_indices)[:max_told])
+            raw_told = [raw_told[i] for i in chosen]
         same_turn_lie_items: list[tuple[str, list[str], str]] = []
         if isinstance(raw_told, list):
             for item in raw_told:

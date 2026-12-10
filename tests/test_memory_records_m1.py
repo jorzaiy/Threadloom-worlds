@@ -195,6 +195,44 @@ def test_ingest_truncates_facts_and_told_by_extract_limits(tmp_path, monkeypatch
     assert [r['content'] for r in told_recs] == ['告知0', '告知1']
 
 
+def test_ingest_told_limit_prioritizes_lies_and_preserves_order(tmp_path, monkeypatch):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr(
+        'memory_records.load_runtime_config',
+        lambda: {'memory': {'records_enabled': True, 'extract_max_facts': 6, 'extract_max_told': 4}},
+    )
+    sid = 'm1_told_lie_priority'
+    told_items = [
+        {'speaker': '老掌柜', 'listener': '主角', 'content': f'真话{i}', 'speaker_believes': True}
+        for i in range(5)
+    ] + [
+        {'speaker': '醉汉', 'listener': '主角', 'content': '老掌柜昨晚跑路了', 'speaker_believes': 'false'},
+    ]
+    stats = mr.ingest_turn_extraction(
+        sid,
+        1,
+        state={'onstage': ['老掌柜', '醉汉']},
+        parsed={'facts': [], 'told': told_items},
+        reply_hash='h_lie_prio',
+    )
+    assert stats['told_truncated_by_limit'] == 2
+    assert stats['told_written'] == 4
+    assert stats['lies_modeled'] == 1
+
+    recs = mr.load_records(sid)
+    told_recs = [r for r in recs if r['knowledge_source'] == 'told']
+    assert len(told_recs) == 4
+    assert [r['content'] for r in told_recs] == ['真话0', '真话1', '真话2', '老掌柜昨晚跑路了']
+    lie_listener = told_recs[-1]
+    assert lie_listener['owner'] == '主角'
+    assert lie_listener['truth'] is False
+    assert lie_listener['lie_ref']
+
+    speaker_lie = next(r for r in recs if r['id'] == lie_listener['lie_ref'])
+    assert speaker_lie['owner'] == '醉汉'
+    assert '我对主角说了假话' in speaker_lie['content']
+
+
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_onstage'
