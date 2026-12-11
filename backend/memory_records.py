@@ -1082,7 +1082,11 @@ def ingest_turn_extraction(
     source_refs = [{'turn_id': turn_id, 'role': 'analysis', 'hash': reply_hash or ''}]
     present_actors = _present_actors_from_state(state or {})
 
+    raw_facts_all = parsed.get('facts') if isinstance(parsed, dict) else None
+    raw_told_all = parsed.get('told') if isinstance(parsed, dict) else None
     stats = {
+        'raw_facts_count': len(raw_facts_all) if isinstance(raw_facts_all, list) else 0,
+        'raw_told_count': len(raw_told_all) if isinstance(raw_told_all, list) else 0,
         'facts_written': 0,
         'facts_rejected_conflict': 0,
         'told_written': 0,
@@ -1092,12 +1096,14 @@ def ingest_turn_extraction(
         'corrections_blocked_card': 0,
         'facts_truncated_by_limit': 0,
         'told_truncated_by_limit': 0,
+        'records_written': 0,
     }
 
     with _RECORDS_LOCK:
         r_store = load_records_store(session_id)
         f_store = load_world_facts_store(session_id)
         records = r_store['items']
+        records_count_before = len(records)
         facts = f_store['items']
         b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
         downgrade_enabled = is_conflict_downgrade_enabled()
@@ -1464,9 +1470,24 @@ def ingest_turn_extraction(
                 stats['told_written'] += 1
 
         r_store['notices'] = r_store['notices'][-50:]
+        stats['records_written'] = max(0, len(records) - records_count_before)
         save_world_facts_store(session_id, f_store)
         save_records_store(session_id, r_store)
 
+    logger.info(
+        'Memory extraction turn=%d raw_facts=%d raw_told=%d facts_truncated=%d told_truncated=%d '
+        'rejected_conflict=%d rejected_offstage=%d corrections_blocked=%d records_written=%d lies=%d',
+        turn,
+        stats['raw_facts_count'],
+        stats['raw_told_count'],
+        stats['facts_truncated_by_limit'],
+        stats['told_truncated_by_limit'],
+        stats['facts_rejected_conflict'],
+        stats['told_rejected_offstage'],
+        stats['corrections_blocked_card'],
+        stats['records_written'],
+        stats['lies_modeled'],
+    )
     return stats
 
 

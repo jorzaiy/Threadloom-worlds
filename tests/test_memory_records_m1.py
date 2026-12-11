@@ -233,6 +233,98 @@ def test_ingest_told_limit_prioritizes_lies_and_preserves_order(tmp_path, monkey
     assert '我对主角说了假话' in speaker_lie['content']
 
 
+def test_extraction_diagnostics_logged_and_written_to_turn_trace(tmp_path, monkeypatch, caplog):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    sid = 'm1_diag_trace'
+    from runtime_store import load_turn_trace, save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我走进茶馆'},
+        {'role': 'assistant', 'content': '茶馆里人声鼎沸。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model', 'max_output_tokens': 4000})
+
+    import hashlib
+    reply_hash = hashlib.sha1('茶馆里人声鼎沸。'.encode('utf-8')).hexdigest()
+
+    # 1) 构造 8 条 facts + 6 条 told（含 1 条谎言 + 1 条不在场），断言 INFO 日志与 trace 计数
+    full_reply = json.dumps({
+        'summary': '陆小环进茶馆。',
+        'state': {'time': '午时', 'location': '茶馆', 'onstage': ['掌柜', '醉汉'], 'goal': '打探', 'risks': [], 'items': [], 'secrets': []},
+        'facts': [{'content': f'公开事实{i}', 'about': ['茶馆']} for i in range(8)],
+        'told': [
+            {'speaker': '掌柜', 'listener': '主角', 'content': '茶水刚烧开', 'speaker_believes': True},
+            {'speaker': '掌柜', 'listener': '主角', 'content': '东家昨夜来过', 'speaker_believes': True},
+            {'speaker': '掌柜', 'listener': '主角', 'content': '后院有井', 'speaker_believes': True},
+            {'speaker': '不在场路人', 'listener': '主角', 'content': '我在门口', 'speaker_believes': True},
+            {'speaker': '掌柜', 'listener': '主角', 'content': '茶钱五文', 'speaker_believes': True},
+            {'speaker': '醉汉', 'listener': '主角', 'content': '县令跑路了', 'speaker_believes': False},
+        ],
+        'corrections': [],
+    }, ensure_ascii=False)
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: (full_reply, {'finish_reason': 'stop', 'reasoning_tokens': 12}),
+    )
+    t1 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t1)
+    caplog.clear()
+    with caplog.at_level('INFO'):
+        sm._process_turn_summary(sid, t1, None)
+
+    assert any(
+        rec.levelname == 'INFO'
+        and 'Memory extraction turn=1' in rec.message
+        and 'raw_facts=8' in rec.message
+        and 'raw_told=6' in rec.message
+        and 'facts_truncated=2' in rec.message
+        and 'told_truncated=2' in rec.message
+        and 'lies=1' in rec.message
+        for rec in caplog.records
+    )
+
+    tr1 = load_turn_trace(sid, 'turn-0001')
+    me1 = tr1['runtime']['memory_extraction']
+    assert me1['raw_facts_count'] == 8
+    assert me1['raw_told_count'] == 6
+    assert me1['facts_truncated_by_limit'] == 2
+    assert me1['told_truncated_by_limit'] == 2
+    assert me1['lies_modeled'] == 1
+    assert me1['records_written'] > 0
+    assert me1['summary_call']['max_output_tokens'] == 4000
+    assert me1['summary_call']['finish_reason'] == 'stop'
+    assert me1['summary_call']['output_chars'] == len(full_reply)
+    assert me1['summary_call']['reasoning_tokens'] == 12
+
+    # 2) 构造在 told 处截断的回复，断言 summary_raw_on_truncation 写入 trace
+    save_history(sid, [
+        {'role': 'user', 'content': '我走进茶馆'},
+        {'role': 'assistant', 'content': '茶馆里人声鼎沸。', 'completion_status': 'complete'},
+        {'role': 'user', 'content': '我坐下喝茶'},
+        {'role': 'assistant', 'content': '小二端来热茶。', 'completion_status': 'complete'},
+    ])
+    h2 = hashlib.sha1('小二端来热茶。'.encode('utf-8')).hexdigest()
+    truncated_reply = (
+        '{\n'
+        '  "summary": "陆小环坐下喝茶。",\n'
+        '  "state": {"time": "午时", "location": "茶馆", "onstage": ["小二"], "goal": "喝茶", "risks": [], "items": [], "secrets": []},\n'
+        '  "facts": [{"content": "小二端茶", "about": ["小二"]}],\n'
+        '  "told": [{"speaker": "小二", "listener": "主角", "content": "这茶'
+    )
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: (truncated_reply, {'finish_reason': 'length'}),
+    )
+    t2 = {'turn': 2, 'turn_id': 'turn-0002', 'reply_hash': h2, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t2)
+    sm._process_turn_summary(sid, t2, None)
+
+    tr2 = load_turn_trace(sid, 'turn-0002')
+    assert tr2['runtime']['summary_raw_on_truncation'] == truncated_reply
+    assert tr2['runtime']['memory_extraction']['summary_call']['finish_reason'] == 'length'
+    assert tr2['runtime']['memory_extraction']['summary_call']['output_chars'] == len(truncated_reply)
+
+
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_onstage'

@@ -867,6 +867,18 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         'model': model_cfg.get('model', ''),
         'updated_at': int(time.time() * 1000),
     }
+    if is_records_enabled():
+        diag = {
+            'max_output_tokens': int(model_cfg.get('max_output_tokens', 0) or 0),
+            'finish_reason': usage.get('finish_reason') if isinstance(usage, dict) else None,
+            'output_chars': len(str(reply or '')),
+        }
+        if isinstance(usage, dict) and usage.get('reasoning_tokens') is not None:
+            diag['reasoning_tokens'] = usage.get('reasoning_tokens')
+        if records_dropped:
+            diag['raw_on_truncation'] = str(reply or '')
+        out_record['_summary_diag'] = diag
+
     if is_records_enabled() and not records_dropped:
         try:
             bad_fields = [
@@ -1074,6 +1086,43 @@ def _find_turn_record(session_id: str, turn: int) -> dict | None:
     return None
 
 
+def _record_memory_extraction_trace(
+    session_id: str,
+    turn: int,
+    summary_diag: Optional[dict],
+    extract_stats: Optional[dict],
+) -> None:
+    """将本轮抽取统计与小结调用诊断写入 turn-trace（仅在 trace.enabled 时）。"""
+    try:
+        from runtime_store import load_turn_trace, save_turn_trace, trace_runtime_settings
+    except ImportError:
+        from .runtime_store import load_turn_trace, save_turn_trace, trace_runtime_settings
+    if not (trace_runtime_settings() or {}).get('enabled'):
+        return
+    turn_id = f'turn-{int(turn):04d}'
+    trace = load_turn_trace(session_id, turn_id)
+    if not isinstance(trace, dict):
+        trace = {}
+    runtime = trace.setdefault('runtime', {})
+    diag_payload: dict = {}
+    if isinstance(extract_stats, dict):
+        diag_payload.update(extract_stats)
+    if isinstance(summary_diag, dict):
+        summary_call = {
+            'max_output_tokens': summary_diag.get('max_output_tokens', 0),
+            'finish_reason': summary_diag.get('finish_reason'),
+            'output_chars': summary_diag.get('output_chars', 0),
+        }
+        if 'reasoning_tokens' in summary_diag:
+            summary_call['reasoning_tokens'] = summary_diag['reasoning_tokens']
+        diag_payload['summary_call'] = summary_call
+        if 'raw_on_truncation' in summary_diag:
+            runtime['summary_raw_on_truncation'] = summary_diag['raw_on_truncation']
+    if diag_payload:
+        runtime['memory_extraction'] = diag_payload
+    save_turn_trace(session_id, turn_id, trace)
+
+
 def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Optional[dict]) -> None:
     t_num = int(t_rec.get('turn', 0) or 0)
     expected_hash = t_rec.get('reply_hash', '')
@@ -1106,6 +1155,7 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                 logger.info("Discarding turn summary for turn %d (user manually edited it)", t_num)
                 return
             records_extraction = result.pop('_records_extraction', None)
+            summary_diag = result.pop('_summary_diag', None)
             prev_state_before_save = load_simple_state(session_id) if is_records_enabled() else {}
             upsert_turn_summary(session_id, result)
             # 只有在这一轮仍是最新一轮时才更新全局 state.json
@@ -1133,14 +1183,16 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                         turn=t_num,
                         reply_hash=result.get('reply_hash', ''),
                     )
+                    extract_stats = None
                     if isinstance(records_extraction, dict):
-                        ingest_turn_extraction(
+                        extract_stats = ingest_turn_extraction(
                             session_id,
                             t_num,
                             state=result.get('state_after', {}),
                             parsed=records_extraction,
                             reply_hash=result.get('reply_hash', ''),
                         )
+                    _record_memory_extraction_trace(session_id, t_num, summary_diag, extract_stats)
                 except Exception:
                     logger.exception("Failed to ingest subjective records for turn %d", t_num)
         else:
