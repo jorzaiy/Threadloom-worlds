@@ -325,6 +325,66 @@ def test_extraction_diagnostics_logged_and_written_to_turn_trace(tmp_path, monke
     assert tr2['runtime']['memory_extraction']['summary_call']['output_chars'] == len(truncated_reply)
 
 
+def test_summary_call_tokens_logged_and_written_to_turn_trace(tmp_path, monkeypatch, caplog):
+    """summary_call 需落 input_tokens / output_tokens，并打 INFO 日志。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    sid = 'm1_summary_tokens'
+    from runtime_store import load_turn_trace, save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我走进茶馆'},
+        {'role': 'assistant', 'content': '茶馆里人声鼎沸。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model', 'max_output_tokens': 4000})
+
+    import hashlib
+    reply_hash = hashlib.sha1('茶馆里人声鼎沸。'.encode('utf-8')).hexdigest()
+    full_reply = json.dumps({
+        'summary': '陆小环进茶馆。',
+        'state': {'time': '午时', 'location': '茶馆', 'onstage': ['掌柜'], 'goal': '打探', 'risks': [], 'items': [], 'secrets': []},
+        'facts': [{'content': '茶馆柜台上摆着一只铜壶', 'about': ['茶馆']}],
+        'told': [],
+        'corrections': [],
+    }, ensure_ascii=False)
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: (
+            full_reply,
+            {'finish_reason': 'stop', 'input_tokens': 2517, 'output_tokens': 1188},
+        ),
+    )
+    t1 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t1)
+    caplog.clear()
+    with caplog.at_level('INFO'):
+        sm._process_turn_summary(sid, t1, None)
+
+    assert any(
+        rec.levelname == 'INFO'
+        and 'Turn 1 summary call' in rec.message
+        and 'input_tokens=2517' in rec.message
+        and 'output_tokens=1188' in rec.message
+        and 'max_output_tokens=4000' in rec.message
+        for rec in caplog.records
+    )
+
+    summary_call = load_turn_trace(sid, 'turn-0001')['runtime']['memory_extraction']['summary_call']
+    assert summary_call['input_tokens'] == 2517
+    assert summary_call['output_tokens'] == 1188
+    assert summary_call['max_output_tokens'] == 4000
+    assert summary_call['finish_reason'] == 'stop'
+
+    # 模型不回传 usage 时降级为 0，不得抛错
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: (full_reply, {'finish_reason': 'stop'}),
+    )
+    sm._process_turn_summary(sid, t1, None)
+    summary_call2 = load_turn_trace(sid, 'turn-0001')['runtime']['memory_extraction']['summary_call']
+    assert summary_call2['input_tokens'] == 0
+    assert summary_call2['output_tokens'] == 0
+
+
 def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_onstage'

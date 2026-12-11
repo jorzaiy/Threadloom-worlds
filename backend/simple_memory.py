@@ -872,6 +872,8 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
             'max_output_tokens': int(model_cfg.get('max_output_tokens', 0) or 0),
             'finish_reason': usage.get('finish_reason') if isinstance(usage, dict) else None,
             'output_chars': len(str(reply or '')),
+            'input_tokens': int(usage.get('input_tokens', 0) or 0) if isinstance(usage, dict) else 0,
+            'output_tokens': int(usage.get('output_tokens', 0) or 0) if isinstance(usage, dict) else 0,
         }
         if isinstance(usage, dict) and usage.get('reasoning_tokens') is not None:
             diag['reasoning_tokens'] = usage.get('reasoning_tokens')
@@ -1093,6 +1095,18 @@ def _record_memory_extraction_trace(
     extract_stats: Optional[dict],
 ) -> None:
     """将本轮抽取统计与小结调用诊断写入 turn-trace（仅在 trace.enabled 时）。"""
+    if isinstance(summary_diag, dict):
+        logger.info(
+            'Turn %d summary call: finish_reason=%s max_output_tokens=%d input_tokens=%d '
+            'output_tokens=%d reasoning_tokens=%s output_chars=%d',
+            int(turn),
+            summary_diag.get('finish_reason'),
+            int(summary_diag.get('max_output_tokens', 0) or 0),
+            int(summary_diag.get('input_tokens', 0) or 0),
+            int(summary_diag.get('output_tokens', 0) or 0),
+            summary_diag.get('reasoning_tokens'),
+            int(summary_diag.get('output_chars', 0) or 0),
+        )
     try:
         from runtime_store import load_turn_trace, save_turn_trace, trace_runtime_settings
     except ImportError:
@@ -1112,6 +1126,8 @@ def _record_memory_extraction_trace(
             'max_output_tokens': summary_diag.get('max_output_tokens', 0),
             'finish_reason': summary_diag.get('finish_reason'),
             'output_chars': summary_diag.get('output_chars', 0),
+            'input_tokens': summary_diag.get('input_tokens', 0),
+            'output_tokens': summary_diag.get('output_tokens', 0),
         }
         if 'reasoning_tokens' in summary_diag:
             summary_call['reasoning_tokens'] = summary_diag['reasoning_tokens']
