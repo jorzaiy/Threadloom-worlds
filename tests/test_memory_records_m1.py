@@ -1834,3 +1834,74 @@ def test_actor_name_fuzzy_v4_t43_told_lands_as_told(tmp_path, monkeypatch):
     assert rec['told_by'] == '闲汉周二'
     assert rec['truth'] == 'unknown'
     assert rec['created_turn'] == 43
+
+
+# --- H2：retracted 原文与 supersede 候选进 trace（不落盘） ---
+
+H2_RETRACTED = {
+    'owner': '陆小环',
+    'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封，柜上药也搬空了',
+    'about': ['老掌柜'],
+    'evidence': '老掌柜亲口否认跑路，柜上药一样没少，人就在铺子里',
+}
+
+
+def test_retracted_items_recorded_even_when_switch_off(tmp_path, monkeypatch):
+    """H2-c：开关关时 retracted_items 照记，supersede_candidates 为空。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=False)
+    sid = 'm1_h2_off'
+    stats = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': []},
+        parsed={'facts': [], 'told': [], 'corrections': [], 'retracted': [H2_RETRACTED]},
+        reply_hash='h48off', baseline_facts=[],
+    )
+    items = stats['retracted_items']
+    assert len(items) == 1
+    assert items[0]['owner'] == '陆小环'
+    assert items[0]['about'] == ['老掌柜']
+    # 80 字截断
+    assert items[0]['content'] == H2_RETRACTED['content'][:80]
+    assert items[0]['evidence'] == H2_RETRACTED['evidence'][:80]
+    assert stats['supersede_candidates'] == []
+    assert stats['records_superseded'] == 0
+    assert mr.load_records(sid) == []
+
+
+def test_retracted_items_and_candidates_capped_in_trace(tmp_path, monkeypatch):
+    """H2-1/2：最多 2 条原文、候选最多 10 条且 content 截 60 字；都不进 records。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h2_on'
+    _seed_hero_records(sid, ())
+    # 造 12 条与 retracted 高度重叠的主角记录，验证候选上限
+    seeded = []
+    for i in range(12):
+        seeded.append({
+            'id': f'rec_h2_{i}',
+            'owner': '主角',
+            'about': ['老掌柜'],
+            'content': f'明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封（版本{i}）',
+            'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+            'created_turn': 43, 'last_hit_turn': 43,
+        })
+    _seed_hero_records(sid, (), extra=seeded)
+    stats = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': []},
+        parsed={'facts': [], 'told': [], 'corrections': [],
+                'retracted': [H2_RETRACTED, H2_RETRACTED, H2_RETRACTED]},
+        reply_hash='h48on', baseline_facts=[],
+    )
+    assert stats['retracted_raw_count'] == 3
+    assert len(stats['retracted_items']) == 2
+    cands = stats['supersede_candidates']
+    assert 0 < len(cands) <= 10
+    for c in cands:
+        assert len(str(c.get('content', ''))) <= 60
+        assert len(str(c.get('retracted_content', ''))) <= 60
+        assert len(str(c.get('evidence', ''))) <= 60
+        assert 'closed' in c and 'overlap_content' in c
+    # 最多关 3 条记录
+    assert stats['records_superseded'] == 3
+    # retracted 不进 records
+    recs = mr.load_records(sid)
+    assert len(recs) == 12
+    assert all(not r['content'].startswith('明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封，') for r in recs)

@@ -1174,6 +1174,50 @@ _RETRACTED_MAX_ITEMS = 2
 _RETRACTED_RECORD_MAX_CLOSE = 3
 _RETRACTED_FACT_MAX_CLOSE = 2
 _RETRACTED_MATCH_THRESHOLD = 0.5
+# H2：trace 里的 retracted 原文与候选上限/截断长度
+_RETRACTED_TRACE_CHARS = 80
+_RETRACTED_CANDIDATE_MAX = 10
+_RETRACTED_CANDIDATE_CHARS = 60
+
+
+def _build_retracted_trace_items(raw_items: list) -> list[dict]:
+    """H2：把 summarizer 声明的 retracted 原文整理成可进 trace 的列表（最多 2 条）。"""
+    out: list[dict] = []
+    for raw in (raw_items or [])[:_RETRACTED_MAX_ITEMS]:
+        if isinstance(raw, str):
+            content = raw.strip()
+            about: list[str] = []
+            owner = ''
+            evidence = ''
+        elif isinstance(raw, dict):
+            owner = str(raw.get('owner', '') or '').strip()
+            content = str(raw.get('content', '') or '').strip()
+            about = _normalize_about(raw.get('about', []))
+            evidence = str(raw.get('evidence', '') or '').strip()
+        else:
+            continue
+        if not content and not evidence:
+            continue
+        out.append({
+            'owner': owner,
+            'content': content[:_RETRACTED_TRACE_CHARS],
+            'about': about,
+            'evidence': evidence[:_RETRACTED_TRACE_CHARS],
+        })
+    return out
+
+
+def _push_supersede_candidate(stats: dict, entry: dict) -> None:
+    """H2：逐条候选进 trace，最多 10 条，content/evidence 各截 60 字。"""
+    bucket = stats.setdefault('supersede_candidates', [])
+    if len(bucket) >= _RETRACTED_CANDIDATE_MAX:
+        return
+    cleaned = dict(entry)
+    for key in ('content', 'retracted_content', 'evidence'):
+        value = cleaned.get(key)
+        if isinstance(value, str) and value:
+            cleaned[key] = value[:_RETRACTED_CANDIDATE_CHARS]
+    bucket.append(cleaned)
 _REASON_REF_RE = re.compile(r'^turn-(\d+)$')
 
 # F1：retracted 匹配的否定/否认标记（只用于此处，不改 _NEGATION_TOKENS）。
@@ -1337,25 +1381,29 @@ def _apply_retracted_supersede(
                 ref_turn=ref_turn, fact_mode=False, trace=trace,
             )
             closed = 0
+            closed_ids: set[str] = set()
             for ov, _created, rec in passed:
                 if closed >= _RETRACTED_RECORD_MAX_CLOSE:
                     break
                 if int(rec.get('superseded_turn', 0) or 0) == ref_turn:
                     closed += 1
+                    closed_ids.add(str(rec.get('id', '')))
                     continue
                 rec['superseded_turn'] = ref_turn
                 rec['superseded_ref'] = cur_ref
                 rec['superseded_reason'] = evidence
                 stats['records_superseded'] = stats.get('records_superseded', 0) + 1
                 closed += 1
+                closed_ids.add(str(rec.get('id', '')))
                 logger.info(
                     'Supersede record turn=%d id=%s owner=%s overlap=%.2f content=%s evidence=%s',
                     ref_turn, rec.get('id', ''), ow, ov, rec.get('content', ''), evidence,
                 )
-            stats['supersede_candidates'].append({
-                'kind': 'record', 'owner': ow, 'content': content, 'evidence': evidence,
-                'candidates': trace, 'closed': closed,
-            })
+            for cand in trace:
+                _push_supersede_candidate(stats, {
+                    'kind': 'record', 'owner': ow, 'retracted_content': content, 'evidence': evidence,
+                    'closed': str(cand.get('id', '')) in closed_ids, **cand,
+                })
             if closed:
                 stats['retracted_matched'] = stats.get('retracted_matched', 0) + 1
             else:
@@ -1368,25 +1416,29 @@ def _apply_retracted_supersede(
             ref_turn=ref_turn, fact_mode=True, trace=ftrace,
         )
         closed_f = 0
+        closed_fids: set[str] = set()
         for ov, _created, fact in fpassed:
             if closed_f >= _RETRACTED_FACT_MAX_CLOSE:
                 break
             if int(fact.get('superseded_turn', 0) or 0) == ref_turn:
                 closed_f += 1
+                closed_fids.add(str(fact.get('id', '')))
                 continue
             fact['superseded_turn'] = ref_turn
             fact['superseded_ref'] = cur_ref
             fact['superseded_reason'] = evidence
             stats['facts_superseded'] = stats.get('facts_superseded', 0) + 1
             closed_f += 1
+            closed_fids.add(str(fact.get('id', '')))
             logger.info(
                 'Supersede world_fact turn=%d id=%s overlap=%.2f content=%s evidence=%s',
                 ref_turn, fact.get('id', ''), ov, fact.get('content', ''), evidence,
             )
-        stats['supersede_candidates'].append({
-            'kind': 'world_fact', 'content': content, 'evidence': evidence,
-            'candidates': ftrace, 'closed': closed_f,
-        })
+        for cand in ftrace:
+            _push_supersede_candidate(stats, {
+                'kind': 'world_fact', 'retracted_content': content, 'evidence': evidence,
+                'closed': str(cand.get('id', '')) in closed_fids, **cand,
+            })
 
 
 def ingest_turn_extraction(
@@ -1515,6 +1567,8 @@ def ingest_turn_extraction(
             if len(raw_retracted_all) > 2:
                 stats['retracted_truncated_by_limit'] = len(raw_retracted_all) - 2
         raw_retracted = raw_retracted_all if isinstance(raw_retracted_all, list) else []
+        # H2：retracted 原文进 trace（开关是否打开都记），最多 2 条
+        stats['retracted_items'] = _build_retracted_trace_items(raw_retracted)
 
         # 2. 预先收集本轮 told[] 中判定为 speaker_believes=false 的谎言及其 listener
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
@@ -1945,7 +1999,6 @@ def ingest_turn_extraction(
         stats['facts_superseded'],
     )
     # 仅供调试/试用抽查，不落盘
-    stats.pop('supersede_candidates', None)
     return stats
 
 
