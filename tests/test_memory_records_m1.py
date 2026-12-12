@@ -1594,14 +1594,24 @@ def test_supersede_polarity_markers_ignore_non_negation_words():
 # --- F2：said_by 兜底正则收紧并留痕 ---
 
 def test_speech_fallback_regex_excludes_non_speech_verbs():
-    """F2：说服/说明/说笑/说情/说话/说道理/表示出 不算转述；摇头否认 剥动作词后命中。"""
-    for text in ('队正说服老掌柜交出铜牌', '老掌柜说明这几日没出门', '周二说笑间提起跑路',
-                 '老掌柜说道理不饶人', '他明确表示出反对'):
+    """F2/G2：只说/表示 有排除；X道： 照常命中；摇头否认 剥动作词后命中。"""
+    for text in ('队正说服老掌柜交出铜牌', '队正表示出不满', '老掌柜说明这几日没出门',
+                 '周二说笑间提起跑路', '老掌柜说道理不饶人', '周二说道谢'):
         assert mr._SPEECH_FALLBACK_RE.match(text) is None, text
-    m = mr._SPEECH_FALLBACK_RE.match('老掌柜摇头否认自己卷铺盖跑路')
-    assert m is not None and m.group(1) == '老掌柜摇头' and m.group(2) == '否认'
-    m2 = mr._SPEECH_FALLBACK_RE.match('周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路')
-    assert m2 is not None and m2.group(1) == '周二'
+    expected = {
+        '周二叮嘱道：别去': ('周二', '叮嘱'),
+        '老掌柜否认道：没跑': ('老掌柜', '否认'),
+        '老掌柜坦言道：我没走': ('老掌柜', '坦言'),
+        '周二低声说道：跑了': ('周二', '说道'),
+        '老掌柜摇头否认自己卷铺盖跑路': ('老掌柜摇头', '否认'),
+        '周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路': ('周二', '告知'),
+        '账房先生表示同意': ('账房先生', '表示'),
+        '老掌柜称自己没出门': ('老掌柜', '称'),
+    }
+    for text, want in expected.items():
+        m = mr._SPEECH_FALLBACK_RE.match(text)
+        assert m is not None, text
+        assert (m.group(1), m.group(2)) == want, (text, m.groups())
 
 
 def test_speech_fallback_strips_action_word_and_logs(tmp_path, monkeypatch, caplog):
@@ -1666,3 +1676,30 @@ def test_supersede_about_gate_still_blocks_when_entity_absent(tmp_path, monkeypa
     assert not rec.get('superseded_turn')
     assert stats['records_superseded'] == 0
     assert stats['retracted_unmatched'] == 1
+
+
+def test_speech_fallback_dao_forms_are_told(tmp_path, monkeypatch):
+    """G2：X道： 是常见叙述（叮嘱道/否认道/坦言道），必须识别为转述。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_g2_dao'
+    caplog = None
+    mr.ingest_turn_extraction(
+        sid, 20, state={'onstage': ['周二', '老掌柜']},
+        parsed={
+            'facts': [
+                {'content': '周二叮嘱道：别去明德堂', 'about': ['明德堂']},
+                {'content': '老掌柜否认道：我没跑路', 'about': ['老掌柜']},
+                {'content': '老掌柜坦言道：柜上药一样没少', 'about': ['老掌柜']},
+            ],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h20', baseline_facts=[],
+    )
+    records = mr.load_records(sid)
+    hero_told = {r['content']: r for r in records
+                 if r['owner'] == '主角' and r['knowledge_source'] == 'told'}
+    assert set(hero_told) == {'周二叮嘱道：别去明德堂', '老掌柜否认道：我没跑路', '老掌柜坦言道：柜上药一样没少'}
+    assert hero_told['周二叮嘱道：别去明德堂']['told_by'] == '周二'
+    assert hero_told['老掌柜否认道：我没跑路']['told_by'] == '老掌柜'
+    assert hero_told['老掌柜坦言道：柜上药一样没少']['told_by'] == '老掌柜'
+    assert [r for r in records if r['knowledge_source'] == 'witnessed'] == []
