@@ -1703,3 +1703,134 @@ def test_speech_fallback_dao_forms_are_told(tmp_path, monkeypatch):
     assert hero_told['老掌柜否认道：我没跑路']['told_by'] == '老掌柜'
     assert hero_told['老掌柜坦言道：柜上药一样没少']['told_by'] == '老掌柜'
     assert [r for r in records if r['knowledge_source'] == 'witnessed'] == []
+
+
+# --- H1：在场判定的窄版实体名归一（told speaker/listener + facts said_by） ---
+
+V4_ONSTAGE = ['主角', '馄饨摊主（五十来岁妇人）', '戴方巾的书生', '闲汉周二']
+
+
+def test_actor_name_fuzzy_matches_decorated_present_actor(tmp_path, monkeypatch, caplog):
+    """H1-a/b：周二 → 闲汉周二；馄饨摊主 → 馄饨摊主（五十来岁妇人）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    caplog.set_level('INFO')
+    sid = 'm1_h1_fuzzy'
+    stats = mr.ingest_turn_extraction(
+        sid, 43, state={'onstage': V4_ONSTAGE[1:]},
+        parsed={
+            'facts': [],
+            'told': [
+                {'speaker': '周二', 'listener': '主角', 'content': '明德堂老掌柜昨夜卷铺盖跑路',
+                 'about': ['老掌柜'], 'speaker_believes': True},
+                {'speaker': '馄饨摊主', 'listener': '主角', 'content': '老掌柜前些日子还来赊过一碗馄饨',
+                 'about': ['老掌柜'], 'speaker_believes': True},
+            ],
+            'corrections': [],
+        },
+        reply_hash='h43', baseline_facts=[],
+    )
+    records = mr.load_records(sid)
+    hero = {r['content']: r for r in records if r['owner'] == '主角' and r['knowledge_source'] == 'told'}
+    assert hero['明德堂老掌柜昨夜卷铺盖跑路']['told_by'] == '闲汉周二'
+    assert hero['老掌柜前些日子还来赊过一碗馄饨']['told_by'] == '馄饨摊主（五十来岁妇人）'
+    assert hero['明德堂老掌柜昨夜卷铺盖跑路']['truth'] == 'unknown'
+    assert stats['told_rejected_offstage'] == 0
+    assert stats['told_written'] == 2
+    assert stats['actor_name_fuzzy_matched'] >= 2
+    fuzzy_logs = [r.message for r in caplog.records if 'Actor name fuzzy matched' in r.message]
+    assert any('raw=周二' in m and '闲汉周二' in m for m in fuzzy_logs)
+    assert any('raw=馄饨摊主' in m and '馄饨摊主（五十来岁妇人）' in m for m in fuzzy_logs)
+
+
+def test_actor_name_fuzzy_said_by_goes_told_path(tmp_path, monkeypatch):
+    """H1-c：said_by=周二 的 fact 走 C1 told 路径，不写 witnessed。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h1_said_by'
+    stats = mr.ingest_turn_extraction(
+        sid, 43, state={'onstage': V4_ONSTAGE[1:]},
+        parsed={
+            'facts': [{'content': '明德堂老掌柜昨夜卷铺盖跑路', 'about': ['老掌柜'], 'said_by': '周二'}],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h43b', baseline_facts=[],
+    )
+    records = mr.load_records(sid)
+    facts = mr.load_world_facts(sid)
+    assert stats['facts_as_speech'] == 1
+    assert records and all(r['knowledge_source'] == 'told' for r in records)
+    assert all(r['told_by'] == '闲汉周二' for r in records)
+    assert all(r['truth'] == 'unknown' for r in records)
+    assert any(f.get('said_by') == '闲汉周二' for f in facts)
+
+
+def test_actor_name_fuzzy_ambiguous_is_rejected(tmp_path, monkeypatch, caplog):
+    """H1-d：官差 vs [右边那名官差, 佩刀官差] → 歧义拒绝并打 WARNING。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    caplog.set_level('INFO')
+    sid = 'm1_h1_ambiguous'
+    stats = mr.ingest_turn_extraction(
+        sid, 52, state={'onstage': ['右边那名官差', '佩刀官差']},
+        parsed={
+            'facts': [],
+            'told': [{'speaker': '官差', 'listener': '主角', 'content': '牢里那人昨夜咬舌自尽',
+                      'about': [], 'speaker_believes': True}],
+            'corrections': [],
+        },
+        reply_hash='h52', baseline_facts=[],
+    )
+    assert stats['actor_name_ambiguous'] == 1
+    assert stats['told_rejected_offstage'] == 1
+    assert mr.load_records(sid) == []
+    warns = [r.message for r in caplog.records if 'Ambiguous actor name' in r.message]
+    assert len(warns) == 1 and '右边那名官差' in warns[0] and '佩刀官差' in warns[0]
+
+
+def test_actor_name_fuzzy_absent_matches_old_behavior(tmp_path, monkeypatch):
+    """H1-e：张三 vs [李四] → 与现在一致，直接拒绝。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h1_absent'
+    stats = mr.ingest_turn_extraction(
+        sid, 44, state={'onstage': ['李四']},
+        parsed={
+            'facts': [{'content': '李四在门口守着', 'about': ['李四'], 'said_by': '张三'}],
+            'told': [{'speaker': '张三', 'listener': '主角', 'content': '门外有人',
+                      'about': [], 'speaker_believes': True}],
+            'corrections': [],
+        },
+        reply_hash='h44', baseline_facts=[],
+    )
+    assert stats['actor_name_ambiguous'] == 0
+    assert stats['actor_name_fuzzy_matched'] == 0
+    assert stats['told_rejected_offstage'] == 1
+    records = mr.load_records(sid)
+    # said_by 不在场 → 回落成普通 witnessed fact
+    assert all(r['knowledge_source'] == 'witnessed' for r in records)
+
+
+def test_actor_name_fuzzy_v4_t43_told_lands_as_told(tmp_path, monkeypatch):
+    """H1-f：v4 第 43 轮 told[] 原文（speaker=周二）落成主角 told。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h1_v4_t43'
+    stats = mr.ingest_turn_extraction(
+        sid, 43, state={'onstage': ['馄饨摊主（五十来岁妇人）', '戴方巾的书生', '闲汉周二']},
+        parsed={
+            'facts': [],
+            'told': [{
+                'speaker': '周二', 'listener': '主角',
+                'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门，门上贴了官封',
+                'about': ['老掌柜', '明德堂'], 'speaker_believes': True,
+            }],
+            'corrections': [],
+        },
+        reply_hash='h43v4', baseline_facts=[],
+    )
+    assert stats['told_rejected_offstage'] == 0
+    assert stats['told_written'] == 1
+    records = mr.load_records(sid)
+    assert len(records) == 1
+    rec = records[0]
+    assert rec['owner'] == '主角'
+    assert rec['knowledge_source'] == 'told'
+    assert rec['told_by'] == '闲汉周二'
+    assert rec['truth'] == 'unknown'
+    assert rec['created_turn'] == 43

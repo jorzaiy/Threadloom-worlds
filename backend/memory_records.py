@@ -1067,6 +1067,72 @@ def _is_actor_present(name: str, present_actors: list[str]) -> bool:
     return cn in set(present_actors)
 
 
+# H1：在场判定的窄版实体名归一，只用于 told 的 speaker/listener 与 facts 的 said_by。
+_ACTOR_DECOR_RE = re.compile(r'[（(][^）)]*[）)]')
+
+
+def _strip_actor_decor(name: str) -> str:
+    """去掉全角/半角括号及其内容、首尾空白。"""
+    return _ACTOR_DECOR_RE.sub('', str(name or '')).strip()
+
+
+def _present_actor_candidates(name: str, present_actors: list[str]) -> list[str]:
+    """去括号后相等、或一方是另一方的后缀/子串（短的一方 ≥2 字）的在场名。"""
+    query = _strip_actor_decor(name)
+    if not query:
+        return []
+    out: list[str] = []
+    for actor in present_actors:
+        present = _strip_actor_decor(actor)
+        if not present:
+            continue
+        if query == present:
+            if actor not in out:
+                out.append(actor)
+            continue
+        short, long = (query, present) if len(query) <= len(present) else (present, query)
+        if len(short) >= 2 and short in long:
+            if actor not in out:
+                out.append(actor)
+    return out
+
+
+def _resolve_present_actor(
+    name: str,
+    present_actors: list[str],
+    *,
+    turn: int = 0,
+    stats: dict | None = None,
+    role: str = '',
+) -> tuple[str, str]:
+    """把名字解析成在场名。返回 (resolved, status)，status 为 exact/fuzzy/ambiguous/absent。"""
+    cn = canonical_owner(name)
+    if cn and is_protagonist_alias(cn):
+        return cn, 'exact'
+    if cn and cn in set(present_actors):
+        return cn, 'exact'
+    if not cn:
+        return '', 'absent'
+    candidates = _present_actor_candidates(name, present_actors)
+    if len(candidates) == 1:
+        if stats is not None:
+            stats['actor_name_fuzzy_matched'] = stats.get('actor_name_fuzzy_matched', 0) + 1
+        logger.info(
+            'Actor name fuzzy matched turn=%d role=%s raw=%s -> present=%s',
+            turn, role, name, candidates[0],
+        )
+        return canonical_owner(candidates[0]), 'fuzzy'
+    if len(candidates) >= 2:
+        if stats is not None:
+            stats['actor_name_ambiguous'] = stats.get('actor_name_ambiguous', 0) + 1
+        logger.warning(
+            'Ambiguous actor name turn=%d role=%s raw=%s candidates=%s',
+            turn, role, name, candidates,
+        )
+        return '', 'ambiguous'
+    return '', 'absent'
+
+
 def _upsert_world_fact(items: list[dict], new_fact: dict) -> dict:
     for it in items:
         if it['content'] == new_fact['content'] and it['authority'] == new_fact['authority']:
@@ -1363,8 +1429,21 @@ def ingest_turn_extraction(
         'records_superseded': 0,
         'facts_superseded': 0,
         'supersede_candidates': [],
+        'retracted_items': [],
+        'actor_name_fuzzy_matched': 0,
+        'actor_name_ambiguous': 0,
         'records_written': 0,
     }
+    # H1：同一轮内同名只解析一次，避免同一名字在 told 预扫描与落地阶段重复计数
+    actor_cache: dict[str, tuple[str, str]] = {}
+
+    def resolve_actor(raw: str, role: str) -> tuple[str, str]:
+        key = str(raw or '').strip()
+        if key in actor_cache:
+            return actor_cache[key]
+        result = _resolve_present_actor(key, present_actors, turn=turn, stats=stats, role=role)
+        actor_cache[key] = result
+        return result
 
     with _RECORDS_LOCK:
         r_store = load_records_store(session_id)
@@ -1462,11 +1541,13 @@ def ingest_turn_extraction(
                 t_about = _normalize_about(item.get('about', []))
                 if not sp_raw or not li_raw or not t_content:
                     continue
-                if not _is_actor_present(sp_raw, present_actors) or not _is_actor_present(li_raw, present_actors):
+                sp_name, _sp_st = resolve_actor(sp_raw, 'speaker')
+                li_name, _li_st = resolve_actor(li_raw, 'listener')
+                if not sp_name or not li_name:
                     continue
                 sp_bel = _normalize_truth(item.get('speaker_believes', 'unknown'))
                 if sp_bel is False:
-                    same_turn_lie_items.append((t_content, t_about, canonical_owner(li_raw)))
+                    same_turn_lie_items.append((t_content, t_about, li_name))
 
         # 3. facts[] -> world_facts (authority=inferred) + 在场者每人一条 witnessed
         raw_facts = parsed.get('facts') if isinstance(parsed, dict) else None
@@ -1480,9 +1561,9 @@ def ingest_turn_extraction(
                 for item in raw_told:
                     if not isinstance(item, dict):
                         continue
-                    t_sp = canonical_owner(str(item.get('speaker', '') or '').strip())
-                    t_li = canonical_owner(str(item.get('listener', '') or '').strip())
                     t_c = str(item.get('content', '') or '').strip()
+                    t_sp, _ = resolve_actor(str(item.get('speaker', '') or '').strip(), 'speaker')
+                    t_li, _ = resolve_actor(str(item.get('listener', '') or '').strip(), 'listener')
                     if t_sp and t_li and t_c:
                         told_pairs.append((t_sp, t_li, t_c))
 
@@ -1517,8 +1598,8 @@ def ingest_turn_extraction(
                 said_by = ''
                 said_by_fallback = False
                 if said_by_raw:
-                    cand_speaker = canonical_owner(said_by_raw)
-                    if cand_speaker and _is_actor_present(cand_speaker, present_actors):
+                    cand_speaker, _said_st = resolve_actor(said_by_raw, 'said_by')
+                    if cand_speaker:
                         said_by = cand_speaker
                     else:
                         logger.info(
@@ -1533,11 +1614,11 @@ def ingest_turn_extraction(
                             if stripped.endswith(suf) and len(stripped) > len(suf):
                                 stripped = stripped[:-len(suf)]
                                 break
-                        cand_speaker = canonical_owner(raw_name)
-                        if not (_is_actor_present(cand_speaker, present_actors) if cand_speaker else False):
+                        cand_speaker, _said_st = resolve_actor(raw_name, 'said_by')
+                        if not cand_speaker and stripped != raw_name:
                             # 剥掉「摇头/点头/冷笑/低头」等动作词尾巴再试一次
-                            cand_speaker = canonical_owner(stripped)
-                        if cand_speaker and _is_actor_present(cand_speaker, present_actors):
+                            cand_speaker, _said_st = resolve_actor(stripped, 'said_by')
+                        if cand_speaker:
                             said_by = cand_speaker
                             said_by_fallback = True
                             logger.info(
@@ -1649,16 +1730,16 @@ def ingest_turn_extraction(
                 if not speaker_raw or not listener_raw or not content:
                     continue
 
-                if not _is_actor_present(speaker_raw, present_actors) or not _is_actor_present(listener_raw, present_actors):
+                speaker, speaker_st = resolve_actor(speaker_raw, 'speaker')
+                listener, listener_st = resolve_actor(listener_raw, 'listener')
+                if not speaker or not listener:
                     logger.warning(
-                        'Rejected told record because speaker or listener is not onstage (turn=%d): speaker=%s listener=%s present=%s',
-                        turn, speaker_raw, listener_raw, present_actors,
+                        'Rejected told record because speaker or listener is not onstage (turn=%d): '
+                        'speaker=%s(%s) listener=%s(%s) present=%s',
+                        turn, speaker_raw, speaker_st, listener_raw, listener_st, present_actors,
                     )
                     stats['told_rejected_offstage'] += 1
                     continue
-
-                speaker = canonical_owner(speaker_raw)
-                listener = canonical_owner(listener_raw)
                 speaker_believes = _normalize_truth(item.get('speaker_believes', 'unknown'))
 
                 # 先检查是否与更高权威世界事实冲突；标记为冲突的事实不得触发说谎建模
