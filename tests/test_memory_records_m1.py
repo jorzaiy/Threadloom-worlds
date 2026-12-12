@@ -1589,3 +1589,49 @@ def test_supersede_polarity_markers_ignore_non_negation_words():
     assert mr._retracted_has_polarity('老掌柜卷铺盖跑路') is False
     assert mr._retracted_has_polarity('他不由得笑了一下') is False
     assert mr._retracted_has_polarity('他非常赞成这条传言') is False
+
+
+# --- F2：said_by 兜底正则收紧并留痕 ---
+
+def test_speech_fallback_regex_excludes_non_speech_verbs():
+    """F2：说服/说明/说笑/说情/说话/说道理/表示出 不算转述；摇头否认 剥动作词后命中。"""
+    for text in ('队正说服老掌柜交出铜牌', '老掌柜说明这几日没出门', '周二说笑间提起跑路',
+                 '老掌柜说道理不饶人', '他明确表示出反对'):
+        assert mr._SPEECH_FALLBACK_RE.match(text) is None, text
+    m = mr._SPEECH_FALLBACK_RE.match('老掌柜摇头否认自己卷铺盖跑路')
+    assert m is not None and m.group(1) == '老掌柜摇头' and m.group(2) == '否认'
+    m2 = mr._SPEECH_FALLBACK_RE.match('周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路')
+    assert m2 is not None and m2.group(1) == '周二'
+
+
+def test_speech_fallback_strips_action_word_and_logs(tmp_path, monkeypatch, caplog):
+    """F2：动作词尾巴剥掉后经 canonical_owner 得到说话者；每次命中留一行 INFO。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_f2_fallback'
+    caplog.set_level('INFO')
+    mr.ingest_turn_extraction(
+        sid, 47, state={'onstage': ['老掌柜']},
+        parsed={
+            'facts': [
+                {'content': '老掌柜摇头否认自己卷铺盖跑路，称这几日连前门都没出去过', 'about': ['老掌柜']},
+                {'content': '队正说服老掌柜交出铜牌', 'about': ['老掌柜']},
+            ],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h47', baseline_facts=[],
+    )
+    records = mr.load_records(sid)
+    hero = [r for r in records if r['owner'] == '主角']
+    assert len(hero) == 2   # 一条兜底 told + 一条普通 witnessed
+    denial = [r for r in hero if r['content'].startswith('老掌柜摇头否认')]
+    assert len(denial) == 1
+    assert denial[0]['knowledge_source'] == 'told'
+    assert denial[0]['told_by'] == '老掌柜'
+    # 「队正说服…」不是转述：仍是 witnessed
+    persuade = [r for r in hero if r['content'] == '队正说服老掌柜交出铜牌']
+    assert len(persuade) == 1
+    assert persuade[0]['knowledge_source'] == 'witnessed'
+
+    log_lines = [r.message for r in caplog.records if 'Speech fallback matched' in r.message]
+    assert len(log_lines) == 1
+    assert 'speaker=老掌柜' in log_lines[0] and 'verb=否认' in log_lines[0] and 'turn=47' in log_lines[0]

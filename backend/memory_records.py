@@ -64,7 +64,12 @@ _PROTAGONIST_ALIASES = {'主角', '你', '玩家', 'protagonist'}
 _SPEECH_FALLBACK_RE = re.compile(
     r'^([^，。：:]{1,12}?)(?:压低声音|低声|小声|悄声)?'
     r'(告知|称|声称|自称|自述|说道|说|否认|叮嘱|透露|表示|坦言)'
+    # F2：说动词后紧接这些字时不算转述（说服/说明/说笑/说情/说话/说道理/说道谢；表示出）
+    r'(?![服明笑情话出道理])'
 )
+
+# F2：兜底命中时剥掉的动作词尾巴（老掌柜摇头否认 → 老掌柜）
+_SPEECH_ACTION_SUFFIXES: tuple[str, ...] = ('摇头', '点头', '冷笑', '低头')
 
 _NON_NEGATION_WORDS: tuple[str, ...] = (
     '非常', '无非', '除非', '莫非', '是非', '出没', '埋没',
@@ -1500,10 +1505,23 @@ def ingest_turn_extraction(
                 else:
                     m_speech = _SPEECH_FALLBACK_RE.match(content)
                     if m_speech:
-                        cand_speaker = canonical_owner(m_speech.group(1))
+                        raw_name = m_speech.group(1)
+                        stripped = raw_name
+                        for suf in _SPEECH_ACTION_SUFFIXES:
+                            if stripped.endswith(suf) and len(stripped) > len(suf):
+                                stripped = stripped[:-len(suf)]
+                                break
+                        cand_speaker = canonical_owner(raw_name)
+                        if not (_is_actor_present(cand_speaker, present_actors) if cand_speaker else False):
+                            # 剥掉「摇头/点头/冷笑/低头」等动作词尾巴再试一次
+                            cand_speaker = canonical_owner(stripped)
                         if cand_speaker and _is_actor_present(cand_speaker, present_actors):
                             said_by = cand_speaker
                             said_by_fallback = True
+                            logger.info(
+                                'Speech fallback matched turn=%d speaker=%s verb=%s content=%s',
+                                turn, cand_speaker, m_speech.group(2), content[:40],
+                            )
 
                 conflict = find_higher_authority_conflict(
                     content, about, 'inferred', facts, baseline_facts=b_facts,
