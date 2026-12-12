@@ -1981,3 +1981,103 @@ def test_h3_candidates_do_not_match_longer_query_suffix():
     assert mr._resolve_present_actor('周二', H3_ONSTAGE)[0] == '闲汉周二'
     # 待查名以在场名开头（动作词尾巴）仍命中
     assert mr._resolve_present_actor('老掌柜摇头', H3_ONSTAGE)[0] == '老掌柜'
+
+
+# ---------------------------------------------------------------------------
+# H4-1：标错扩到同源同文副本
+# ---------------------------------------------------------------------------
+
+H4_TEXT = '后角门从内打开半尺，门后是鬓发花白、穿旧棉袍、提油灯的矮瘦老头'
+H4_REFS = [{'turn_id': 'turn-0051', 'role': 'analysis', 'hash': 'h51'}]
+
+
+def _seed_h4_fanout(sid, *, refs=None, content=H4_TEXT):
+    refs = list(H4_REFS if refs is None else refs)
+    owners = ['主角', '老掌柜', '周二']
+    items = [{
+        'id': f'rec_h4_{i}', 'owner': owner, 'about': ['后角门', '老掌柜'], 'content': content,
+        'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+        'source_refs': list(refs), 'created_turn': 51, 'last_hit_turn': 51, 'importance': 0.7,
+    } for i, owner in enumerate(owners)]
+    # 同内容但不同轮的副本
+    items.append({
+        'id': 'rec_h4_other_turn', 'owner': '老掌柜', 'about': ['后角门'], 'content': content,
+        'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+        'source_refs': [{'turn_id': 'turn-0052', 'role': 'analysis', 'hash': 'h52'}],
+        'created_turn': 52, 'last_hit_turn': 52, 'importance': 0.7,
+    })
+    # 同内容同源但 told
+    items.append({
+        'id': 'rec_h4_told', 'owner': '周二', 'about': ['后角门'], 'content': content,
+        'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'told_by': '主角',
+        'source_refs': list(refs), 'created_turn': 51, 'last_hit_turn': 51, 'importance': 0.65,
+    })
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+    mr.save_world_facts_store(sid, {'version': 1, 'items': [{
+        'id': 'fact_h4_1', 'content': content, 'about': ['后角门', '老掌柜'],
+        'authority': 'inferred', 'source_refs': list(refs),
+    }]})
+
+
+def test_h4_flag_fans_out_to_same_source_copies(tmp_path, monkeypatch):
+    """H4-1-a：扇出给 3 个 owner + 1 条 world_fact；标错主角那条 → 4 条全部不注入。"""
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm1_h4_a'
+    _seed_h4_fanout(sid)
+
+    res = mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
+    assert res is not None
+    assert set(res['affected_ids']) == {'rec_h4_0', 'rec_h4_1', 'rec_h4_2', 'fact_h4_1'}
+    assert len(res['affected_ids']) == 4
+
+    flagged = {r['id'] for r in mr.load_records(sid) if r.get('flagged_wrong')}
+    assert flagged == {'rec_h4_0', 'rec_h4_1', 'rec_h4_2'}
+    facts = mr.load_world_facts(sid)
+    assert [f['id'] for f in facts if f.get('flagged_wrong')] == ['fact_h4_1']
+
+    recall = mr.recall_memory_for_turn(
+        sid, query='老掌柜 后角门', state={'onstage': ['主角', '老掌柜', '周二']},
+        current_turn=53, baseline_facts=[],
+    )
+    trace = {it['id']: it for it in recall['injection_trace']}
+    for rid in ('rec_h4_0', 'rec_h4_1', 'rec_h4_2', 'fact_h4_1'):
+        assert trace[rid]['drop_reason'] == 'flagged_wrong'
+        assert trace[rid]['injected'] is False
+    injected_ids = {it['id'] for it in recall['injected_items']}
+    assert not injected_ids & {'rec_h4_0', 'rec_h4_1', 'rec_h4_2', 'fact_h4_1'}
+
+
+def test_h4_flag_skips_other_turn_and_told_copies(tmp_path, monkeypatch):
+    """H4-1-b/c：同文不同源的记录、同源但 told 的记录都不受影响。"""
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm1_h4_bc'
+    _seed_h4_fanout(sid)
+
+    res = mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
+    assert 'rec_h4_other_turn' not in res['affected_ids']
+    assert 'rec_h4_told' not in res['affected_ids']
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    assert recs['rec_h4_other_turn']['flagged_wrong'] is False
+    assert recs['rec_h4_told']['flagged_wrong'] is False
+
+
+def test_h4_unflag_also_fans_out(tmp_path, monkeypatch):
+    """H4-1-d：撤销标错同样作用于这些副本（含 world_fact）。"""
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm1_h4_d'
+    _seed_h4_fanout(sid)
+
+    mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
+    res = mr.set_record_flag(sid, 'rec_h4_1', flagged_wrong=False)
+    assert set(res['affected_ids']) == {'rec_h4_0', 'rec_h4_1', 'rec_h4_2', 'fact_h4_1'}
+    assert [r['id'] for r in mr.load_records(sid) if r.get('flagged_wrong')] == []
+    assert [f['id'] for f in mr.load_world_facts(sid) if f.get('flagged_wrong')] == []
+
+
+def test_h4_flag_without_source_refs_does_not_fan_out(tmp_path, monkeypatch):
+    """H4-1：source_refs 为空的记录不做扇出（避免全量误标）。"""
+    _patch_env(monkeypatch, tmp_path)
+    sid = 'm1_h4_norefs'
+    _seed_h4_fanout(sid, refs=[])
+    res = mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
+    assert res['affected_ids'] == ['rec_h4_0']

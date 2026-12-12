@@ -281,6 +281,7 @@ def _normalize_record(raw: dict) -> dict:
         'superseded_turn': int(raw.get('superseded_turn', 0) or 0),
         'superseded_ref': str(raw.get('superseded_ref', '') or '').strip(),
         'superseded_reason': str(raw.get('superseded_reason', '') or '').strip(),
+        'flagged_wrong': bool(raw.get('flagged_wrong', False)),
         'active': bool(raw.get('active', True)),
     }
 
@@ -303,6 +304,7 @@ def _normalize_world_fact(raw: dict) -> dict:
         'superseded_turn': int(raw.get('superseded_turn', 0) or 0),
         'superseded_ref': str(raw.get('superseded_ref', '') or '').strip(),
         'superseded_reason': str(raw.get('superseded_reason', '') or '').strip(),
+        'flagged_wrong': bool(raw.get('flagged_wrong', False)),
         'active': bool(raw.get('active', True)),
     }
 
@@ -2289,6 +2291,16 @@ def recall_memory_for_turn(
             continue
         if int(fact.get('superseded_turn', 0) or 0):
             continue
+        if fact.get('flagged_wrong'):
+            trace_items.append({
+                'id': fact.get('id', ''), 'kind': 'world_fact', 'owner': '客观世界事实',
+                'content': fact['content'], 'about': fact.get('about', []),
+                'knowledge_source': 'witnessed', 'certainty': fact.get('certainty', 0.9),
+                'block': '【召回记忆】', 'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': False, 'flagged_wrong': True,
+                'injected': False, 'drop_reason': 'flagged_wrong',
+            })
+            continue
         auth = fact.get('authority', 'inferred')
         if auth in {'card', 'lorebook'} and fixed_norm:
             fact_norm = _fr_norm(fact['content'])
@@ -2558,6 +2570,15 @@ def set_record_pin(
         return target
 
 
+def _ref_key_set(refs: list) -> frozenset:
+    """source_refs 的 (turn_id, hash) 集合，用于判断是否为同源副本。"""
+    keys = set()
+    for ref in (refs or []):
+        if isinstance(ref, dict):
+            keys.add((str(ref.get('turn_id', '') or ''), str(ref.get('hash', '') or '')))
+    return frozenset(keys)
+
+
 def set_record_flag(
     session_id: str,
     record_id: str,
@@ -2573,6 +2594,14 @@ def set_record_flag(
     corr_text = str(correction or '').strip()
     with _RECORDS_LOCK:
         r_store = load_records_store(session_id)
+        f_store: dict | None = None
+
+        def _facts_store() -> dict:
+            nonlocal f_store
+            if f_store is None:
+                f_store = load_world_facts_store(session_id)
+            return f_store
+
         target = None
         for rec in r_store['items']:
             if rec['id'] == rid:
@@ -2582,10 +2611,33 @@ def set_record_flag(
         if target is None:
             return None
 
+        # H4-1：同源同文副本（同 content + 同 source_refs）一并标错/撒错。
+        # 只扩到 witnessed 记录与 world_fact，不扩到 told/false_belief/secret。
+        affected_ids = [rid]
+        target_refs = _ref_key_set(target.get('source_refs') or [])
+        if target_refs:
+            for rec in r_store['items']:
+                if rec['id'] == rid:
+                    continue
+                if rec.get('knowledge_source') != 'witnessed':
+                    continue
+                if rec['content'] != target['content']:
+                    continue
+                if _ref_key_set(rec.get('source_refs') or []) != target_refs:
+                    continue
+                rec['flagged_wrong'] = bool(flagged_wrong)
+                affected_ids.append(rec['id'])
+            for fact in _facts_store()['items']:
+                if fact['content'] != target['content']:
+                    continue
+                if _ref_key_set(fact.get('source_refs') or []) != target_refs:
+                    continue
+                fact['flagged_wrong'] = bool(flagged_wrong)
+                affected_ids.append(fact['id'])
+
         created_fact = None
         notice = None
         if flagged_wrong and corr_text:
-            f_store = load_world_facts_store(session_id)
             b_facts = baseline_facts if baseline_facts is not None else load_baseline_authority_facts()
             conflict = find_higher_authority_conflict(
                 corr_text, target.get('about', []), 'player_correction', f_store['items'], baseline_facts=b_facts,
@@ -2609,8 +2661,9 @@ def set_record_flag(
                 r_store['notices'].append(notice)
                 r_store['notices'] = r_store['notices'][-50:]
             if not (conflict and conflict.get('authority') == 'card' and downgrade_enabled):
+                facts_items = _facts_store()['items']
                 fid = make_fact_id('player_correction', corr_text, salt=rid)
-                created_fact = _upsert_world_fact(f_store['items'], _normalize_world_fact({
+                created_fact = _upsert_world_fact(facts_items, _normalize_world_fact({
                     'id': fid,
                     'content': corr_text,
                     'about': list(target.get('about', [])),
@@ -2619,7 +2672,13 @@ def set_record_flag(
                     'conflict_with': c_with,
                     'conflict_reason': c_reason,
                 }))
-                save_world_facts_store(session_id, f_store)
 
+        if f_store is not None:
+            save_world_facts_store(session_id, f_store)
         save_records_store(session_id, r_store)
-        return {'record': target, 'correction_fact': created_fact, 'notice': notice}
+        return {
+            'record': target,
+            'correction_fact': created_fact,
+            'notice': notice,
+            'affected_ids': affected_ids,
+        }
