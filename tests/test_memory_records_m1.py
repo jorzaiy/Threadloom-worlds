@@ -1635,3 +1635,34 @@ def test_speech_fallback_strips_action_word_and_logs(tmp_path, monkeypatch, capl
     log_lines = [r.message for r in caplog.records if 'Speech fallback matched' in r.message]
     assert len(log_lines) == 1
     assert 'speaker=老掌柜' in log_lines[0] and 'verb=否认' in log_lines[0] and 'turn=47' in log_lines[0]
+
+
+# --- G1：about 判断放宽（about 无交集时看实体是否出现在候选 content） ---
+
+def test_supersede_about_gate_relaxed_by_entity_in_content(tmp_path, monkeypatch):
+    """G1-a：retracted.about=['老掌柜']，候选 about 不含它但 content 里出现 → 仍可被关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_g1_about'
+    _seed_hero_records(sid, ('rec_2384963d74', 'rec_dc2c883bce', 'rec_337bdf25f0', 'rec_da632e7f1f'))
+    stats = _run_retracted(sid, V3_CLAIM_FULL, V3_EVIDENCE, ['老掌柜'])
+    closed = {r['id'] for r in mr.load_records(sid) if r.get('superseded_turn')}
+    assert closed == {'rec_2384963d74', 'rec_dc2c883bce'}
+    assert stats['records_superseded'] == 2
+    assert stats['retracted_matched'] == 1
+
+
+def test_supersede_about_gate_still_blocks_when_entity_absent(tmp_path, monkeypatch):
+    """G1-b：about 无交集且 content 不含该实体 → 不关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_g1_about_neg'
+    _seed_hero_records(sid, (), extra=[{
+        'id': 'rec_no_entity', 'owner': '主角', 'about': ['周二', '明德堂'],
+        'content': '周二说明德堂门上贴了官封，铺子关门且门上贴了官封',
+        'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+        'created_turn': 43, 'last_hit_turn': 43,
+    }])
+    stats = _run_retracted(sid, V3_CLAIM_FULL, V3_EVIDENCE, ['老掌柜'])
+    rec = {r['id']: r for r in mr.load_records(sid)}['rec_no_entity']
+    assert not rec.get('superseded_turn')
+    assert stats['records_superseded'] == 0
+    assert stats['retracted_unmatched'] == 1

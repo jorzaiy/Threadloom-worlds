@@ -1168,7 +1168,28 @@ def _retracted_collect(
                 continue
             it_about = list(it.get('about') or [])
         if about and it_about and not (set(about) & set(it_about)):
-            continue
+            # G1：about 无交集时，若候选 content 里出现 retracted.about 的任一实体也算通过
+            content_text = str(it.get('content', '') or '')
+            hit = False
+            for e in about:
+                e_raw = str(e or '').strip()
+                e_canon = canonical_owner(e_raw)
+                if (e_raw and e_raw in content_text) or (e_canon and e_canon in content_text):
+                    hit = True
+                    break
+            if not hit:
+                if trace is not None:
+                    trace.append({
+                        'id': tid,
+                        'content': content_text[:60],
+                        'overlap_content': round(_bigram_overlap(content_text, content), 3),
+                        'overlap_evidence': (
+                            round(_bigram_overlap(content_text, evidence), 3) if evidence else None
+                        ),
+                        'about_gate': 'rejected',
+                        'drop': 'about',
+                    })
+                continue
         content_text = str(it.get('content', '') or '')
         ov = _bigram_overlap(content_text, content)
         drop = ''
@@ -1186,6 +1207,7 @@ def _retracted_collect(
                 'content': content_text[:60],
                 'overlap_content': round(ov, 3),
                 'overlap_evidence': round(_bigram_overlap(content_text, evidence), 3) if evidence else None,
+                'about_gate': 'entity_in_content' if (about and it_about and not (set(about) & set(it_about))) else 'ok',
                 'drop': drop,
             })
         if drop:
