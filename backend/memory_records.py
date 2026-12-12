@@ -71,6 +71,23 @@ _SPEECH_FALLBACK_RE = re.compile(
 # F2：兜底命中时剥掉的动作词尾巴（老掌柜摇头否认 → 老掌柜）
 _SPEECH_ACTION_SUFFIXES: tuple[str, ...] = ('摇头', '点头', '冷笑', '低头')
 
+# H3：兜底正则把「陆小环对老掌柜」整段当说话者，需在第一个介词处切开
+_SPEECH_RECIPIENT_MARKS: tuple[str, ...] = ('对', '向', '朝', '跟', '冲')
+
+
+def _speech_speaker_prefix(raw_name: str) -> str:
+    """取第一个「对/向/朝/跟/冲」之前的部分作说话者（不再往后包含听者）。"""
+    text = str(raw_name or '').strip()
+    if not text:
+        return ''
+    cut = len(text)
+    for mark in _SPEECH_RECIPIENT_MARKS:
+        pos = text.find(mark)
+        if pos != -1 and pos < cut:
+            cut = pos
+    return text[:cut].strip()
+
+
 _NON_NEGATION_WORDS: tuple[str, ...] = (
     '非常', '无非', '除非', '莫非', '是非', '出没', '埋没',
     '没想到', '没过多久', '没多久', '不由得', '不禁', '不得不',
@@ -1077,7 +1094,11 @@ def _strip_actor_decor(name: str) -> str:
 
 
 def _present_actor_candidates(name: str, present_actors: list[str]) -> list[str]:
-    """去括号后相等、或一方是另一方的后缀/子串（短的一方 ≥2 字）的在场名。"""
+    """去括号后相等、或一方是另一方的后缀/子串的在场名。
+
+    H3：待查名比在场名长时，只认待查名以在场名开头（老掌柜摇头 → 老掌柜）；
+    在场名比待查名长时，保持子串匹配（短的一方 ≥2 字）。
+    """
     query = _strip_actor_decor(name)
     if not query:
         return []
@@ -1090,8 +1111,12 @@ def _present_actor_candidates(name: str, present_actors: list[str]) -> list[str]
             if actor not in out:
                 out.append(actor)
             continue
-        short, long = (query, present) if len(query) <= len(present) else (present, query)
-        if len(short) >= 2 and short in long:
+        if len(query) > len(present):
+            if len(present) >= 2 and query.startswith(present):
+                if actor not in out:
+                    out.append(actor)
+            continue
+        if len(query) >= 2 and query in present:
             if actor not in out:
                 out.append(actor)
     return out
@@ -1662,14 +1687,14 @@ def ingest_turn_extraction(
                 else:
                     m_speech = _SPEECH_FALLBACK_RE.match(content)
                     if m_speech:
-                        raw_name = m_speech.group(1)
+                        raw_name = _speech_speaker_prefix(m_speech.group(1))
                         stripped = raw_name
                         for suf in _SPEECH_ACTION_SUFFIXES:
                             if stripped.endswith(suf) and len(stripped) > len(suf):
                                 stripped = stripped[:-len(suf)]
                                 break
-                        cand_speaker, _said_st = resolve_actor(raw_name, 'said_by')
-                        if not cand_speaker and stripped != raw_name:
+                        cand_speaker, _said_st = resolve_actor(raw_name, 'said_by') if raw_name else ('', 'absent')
+                        if not cand_speaker and stripped and stripped != raw_name:
                             # 剥掉「摇头/点头/冷笑/低头」等动作词尾巴再试一次
                             cand_speaker, _said_st = resolve_actor(stripped, 'said_by')
                         if cand_speaker:

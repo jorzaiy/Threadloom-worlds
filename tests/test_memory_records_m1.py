@@ -1905,3 +1905,79 @@ def test_retracted_items_and_candidates_capped_in_trace(tmp_path, monkeypatch):
     recs = mr.load_records(sid)
     assert len(recs) == 12
     assert all(not r['content'].startswith('明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封，') for r in recs)
+
+
+# --- H3：兜底说话者不得把听者一起吞进去（陆小环对老掌柜 → 主角） ---
+
+H3_ONSTAGE = ['主角', '老掌柜', '络腮胡队正', '两名巡查官差', '馄饨摊主（五十来岁妇人）', '闲汉周二']
+
+
+def test_h3_fallback_splits_recipient_and_keeps_speaker(tmp_path, monkeypatch):
+    """H3-a：陆小环对老掌柜说：… → said_by=主角，老掌柜得 told、主角不得 told。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h3_a'
+    stats = mr.ingest_turn_extraction(
+        sid, 45, state={'onstage': H3_ONSTAGE[1:]},
+        parsed={
+            'facts': [{'content': '陆小环对老掌柜说：铺子没事', 'about': ['老掌柜']}],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h45a', baseline_facts=[],
+    )
+    assert stats['facts_as_speech'] == 1
+    records = mr.load_records(sid)
+    hero_told = [r for r in records if r['owner'] == '主角' and r['knowledge_source'] == 'told']
+    assert hero_told == []
+    by_owner = {(r['owner'], r['knowledge_source']): r for r in records}
+    assert ('老掌柜', 'told') in by_owner
+    assert by_owner[('老掌柜', 'told')]['told_by'] == '主角'
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1 and facts[0]['said_by'] == '主角'
+
+
+def test_h3_fallback_splits_recipient_for_decorated_actor(tmp_path, monkeypatch):
+    """H3-b：队正对老掌柜说道：… → said_by=络腮胡队正。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h3_b'
+    stats = mr.ingest_turn_extraction(
+        sid, 52, state={'onstage': H3_ONSTAGE[1:]},
+        parsed={
+            'facts': [{'content': '队正对老掌柜说道：各归各的差事', 'about': ['老掌柜']}],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h52b', baseline_facts=[],
+    )
+    assert stats['facts_as_speech'] == 1
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1 and facts[0]['said_by'] == '络腮胡队正'
+
+
+def test_h3_fallback_keeps_speaker_before_recipient_mark(tmp_path, monkeypatch):
+    """H3-c：老掌柜向队正坦言道：… → said_by=老掌柜。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h3_c'
+    stats = mr.ingest_turn_extraction(
+        sid, 47, state={'onstage': H3_ONSTAGE[1:]},
+        parsed={
+            'facts': [{'content': '老掌柜向队正坦言道：我一直在铺里', 'about': ['老掌柜']}],
+            'told': [], 'corrections': [],
+        },
+        reply_hash='h47c', baseline_facts=[],
+    )
+    assert stats['facts_as_speech'] == 1
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1 and facts[0]['said_by'] == '老掌柜'
+    # 说话人本人不写 told；其余在场者（含主角）得到一条 told_by=老掌柜
+    hero_told = [r for r in mr.load_records(sid) if r['owner'] == '主角']
+    assert len(hero_told) == 1
+    assert hero_told[0]['knowledge_source'] == 'told'
+    assert hero_told[0]['told_by'] == '老掌柜'
+
+
+def test_h3_candidates_do_not_match_longer_query_suffix():
+    """H3-d：'陆小环对老掌柜' 比在场名长且不以在场名开头 → absent。"""
+    assert mr._resolve_present_actor('陆小环对老掌柜', H3_ONSTAGE) == ('', 'absent')
+    # 反向仍保持子串匹配
+    assert mr._resolve_present_actor('周二', H3_ONSTAGE)[0] == '闲汉周二'
+    # 待查名以在场名开头（动作词尾巴）仍命中
+    assert mr._resolve_present_actor('老掌柜摇头', H3_ONSTAGE)[0] == '老掌柜'
