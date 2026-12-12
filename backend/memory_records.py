@@ -93,6 +93,9 @@ _NON_NEGATION_WORDS: tuple[str, ...] = (
     '没想到', '没过多久', '没多久', '不由得', '不禁', '不得不',
 )
 
+# H5-1：只用于 retracted 极性判定的额外剔词（“天没亮”“没了”“没影”里的单字“没”不是否定）。
+_RETRACTED_NON_NEGATION_PHRASES: tuple[str, ...] = ('天没亮', '没了', '没影')
+
 _NEGATION_TOKENS: tuple[str, ...] = (
     '不需要', '不用', '不必', '无需', '并不', '不知道', '不认识', '不在',
     '不是', '并非', '没有', '没', '从未', '不可能', '不会', '不能',
@@ -1203,7 +1206,8 @@ _RETRACTED_FACT_MAX_CLOSE = 2
 _RETRACTED_MATCH_THRESHOLD = 0.5
 # H2：trace 里的 retracted 原文与候选上限/截断长度
 _RETRACTED_TRACE_CHARS = 80
-_RETRACTED_CANDIDATE_MAX = 10
+_RETRACTED_CANDIDATE_MAX = 20
+_RETRACTED_CANDIDATE_GROUP_MAX = 5
 _RETRACTED_CANDIDATE_CHARS = 60
 
 
@@ -1235,7 +1239,7 @@ def _build_retracted_trace_items(raw_items: list) -> list[dict]:
 
 
 def _push_supersede_candidate(stats: dict, entry: dict) -> None:
-    """H2：逐条候选进 trace，最多 10 条，content/evidence 各截 60 字。"""
+    """H2/H5-2：逐条候选进 trace，全局最多 20 条，content/evidence 各截 60 字。"""
     bucket = stats.setdefault('supersede_candidates', [])
     if len(bucket) >= _RETRACTED_CANDIDATE_MAX:
         return
@@ -1245,6 +1249,21 @@ def _push_supersede_candidate(stats: dict, entry: dict) -> None:
         if isinstance(value, str) and value:
             cleaned[key] = value[:_RETRACTED_CANDIDATE_CHARS]
     bucket.append(cleaned)
+
+
+def _rank_supersede_candidates(cands: list[dict]) -> list[dict]:
+    """H5-2：组内排序后截断——closed 优先，其次非 about 被拒的按重叠降序，最后 about 被拒的。"""
+    def _key(c: dict) -> tuple[int, float]:
+        drop = str(c.get('drop', '') or '')
+        if c.get('closed'):
+            tier = 0
+        elif drop == 'about':
+            tier = 2
+        else:
+            tier = 1
+        return (tier, -float(c.get('overlap_content', 0.0) or 0.0))
+
+    return sorted(cands, key=_key)[:_RETRACTED_CANDIDATE_GROUP_MAX]
 _REASON_REF_RE = re.compile(r'^turn-(\d+)$')
 
 # F1：retracted 匹配的否定/否认标记（只用于此处，不改 _NEGATION_TOKENS）。
@@ -1256,9 +1275,11 @@ _RETRACTED_POLARITY_MARKERS: tuple[str, ...] = (
 
 
 def _retracted_has_polarity(text: str) -> bool:
-    """是否含否定/否认标记；先剔除非否定词（不禁、不由得…）避免单字「不」「没」误判。"""
+    """是否含否定/否认标记；先剔除非否定词（不禁、不由得…）与“天没亮/没了/没影”避免误判。"""
     plain = str(text or '')
     for w in _NON_NEGATION_WORDS:
+        plain = plain.replace(w, '')
+    for w in _RETRACTED_NON_NEGATION_PHRASES:
         plain = plain.replace(w, '')
     return any(m in plain for m in _RETRACTED_POLARITY_MARKERS)
 
@@ -1426,11 +1447,11 @@ def _apply_retracted_supersede(
                     'Supersede record turn=%d id=%s owner=%s overlap=%.2f content=%s evidence=%s',
                     ref_turn, rec.get('id', ''), ow, ov, rec.get('content', ''), evidence,
                 )
-            for cand in trace:
-                _push_supersede_candidate(stats, {
-                    'kind': 'record', 'owner': ow, 'retracted_content': content, 'evidence': evidence,
-                    'closed': str(cand.get('id', '')) in closed_ids, **cand,
-                })
+            for cand in _rank_supersede_candidates([{
+                'kind': 'record', 'owner': ow, 'retracted_content': content, 'evidence': evidence,
+                'closed': str(c.get('id', '')) in closed_ids, **c,
+            } for c in trace]):
+                _push_supersede_candidate(stats, cand)
             if closed:
                 stats['retracted_matched'] = stats.get('retracted_matched', 0) + 1
             else:
@@ -1461,11 +1482,11 @@ def _apply_retracted_supersede(
                 'Supersede world_fact turn=%d id=%s overlap=%.2f content=%s evidence=%s',
                 ref_turn, fact.get('id', ''), ov, fact.get('content', ''), evidence,
             )
-        for cand in ftrace:
-            _push_supersede_candidate(stats, {
-                'kind': 'world_fact', 'retracted_content': content, 'evidence': evidence,
-                'closed': str(cand.get('id', '')) in closed_fids, **cand,
-            })
+        for cand in _rank_supersede_candidates([{
+            'kind': 'world_fact', 'retracted_content': content, 'evidence': evidence,
+            'closed': str(c.get('id', '')) in closed_fids, **c,
+        } for c in ftrace]):
+            _push_supersede_candidate(stats, cand)
 
 
 def ingest_turn_extraction(

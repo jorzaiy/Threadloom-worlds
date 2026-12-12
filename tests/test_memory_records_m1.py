@@ -2145,3 +2145,83 @@ def test_h4_summary_parse_failure_warns_before_error(tmp_path, monkeypatch, capl
     assert warn_idx and err_idx
     assert warn_idx[0] < err_idx[0]
     assert 'finish_reason=stop' in msgs[warn_idx[0]]
+
+
+# ---------------------------------------------------------------------------
+# H5-1：retracted 极性判定排除「天没亮 / 没了 / 没影」
+# ---------------------------------------------------------------------------
+
+H5_TOLD_TEXT = '明德堂老掌柜昨夜卷了铺盖跑路，天没亮就没了人影，铺子早关，门上还贴了封条'
+H5_CLAIM = '明德堂老掌柜昨夜卷铺盖跑路、铺子已关门'
+H5_EVIDENCE = '陆小环亲眼看见老掌柜人在铺内、灯亮、算盘药戥摆放如常'
+
+
+def test_h5_retracted_closes_told_rumor_with_tian_meiliang(tmp_path, monkeypatch):
+    """H5-1-a：t43 主角 told 的传言（含“天没亮…没了人影”）在 t45 被 retracted 关闭。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h5_1a'
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': [{
+        'id': 'rec_a45077f435', 'owner': '主角', 'about': ['老掌柜', '明德堂'], 'content': H5_TOLD_TEXT,
+        'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'told_by': '闲汉周二',
+        'source_refs': [{'turn_id': 'turn-0043', 'role': 'analysis', 'hash': 'h43'}],
+        'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.65,
+    }]})
+    stats = _run_retracted(sid, H5_CLAIM, H5_EVIDENCE, ['老掌柜', '明德堂'], turn=45)
+    recs = mr.load_records(sid)
+    assert recs[0]['superseded_turn'] == 45
+    assert stats['records_superseded'] == 1
+    assert stats['retracted_matched'] == 1
+    cand = [c for c in stats['supersede_candidates'] if c.get('id') == 'rec_a45077f435']
+    assert cand and cand[0]['closed'] is True and cand[0]['drop'] == ''
+
+
+def test_h5_polarity_ignores_meile_meiying():
+    """H5-1-b/c：'没了'/'没影' 不算否定；真正的否认仍然算。"""
+    assert mr._retracted_has_polarity('人跑没影') is False
+    assert mr._retracted_has_polarity('人没了') is False
+    assert mr._retracted_has_polarity('天没亮就没了人影') is False
+    # 真否认仍然 True（作为否认记录不被当成旧说法关闭）
+    assert mr._retracted_has_polarity('老掌柜没有跑路') is True
+    assert mr._retracted_has_polarity('老掌柜没跑，人还在') is True
+    assert mr._retracted_has_polarity('没有卷铺盖跑路这回事') is True
+
+
+# ---------------------------------------------------------------------------
+# H5-2：supersede_candidates 按相关度排序后再截断
+# ---------------------------------------------------------------------------
+
+def test_h5_candidates_sorted_before_truncation(tmp_path, monkeypatch):
+    """H5-2：12 条 about 被拒的无关记录 + 1 条 overlap 0.7 的 polarity 记录（存储顺序在最后）。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h5_2'
+    items = []
+    for i in range(12):
+        items.append({
+            'id': f'rec_noise_{i}', 'owner': '主角', 'about': ['小贩'], 'content': f'街边小贩卖了{i}碗甜粥',
+            'knowledge_source': 'witnessed', 'certainty': 0.9, 'truth': True,
+            'source_refs': [{'turn_id': 'turn-0040', 'role': 'analysis', 'hash': 'h40'}],
+            'created_turn': 40, 'last_hit_turn': 40, 'importance': 0.5,
+        })
+    items.append({
+        'id': 'rec_polar_last', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+        'content': '明德堂老掌柜昨夜没有卷铺盖跑路',
+        'knowledge_source': 'witnessed', 'certainty': 0.9, 'truth': True,
+        'source_refs': [{'turn_id': 'turn-0040', 'role': 'analysis', 'hash': 'h40'}],
+        'created_turn': 40, 'last_hit_turn': 40, 'importance': 0.6,
+    })
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+
+    stats = _run_retracted(sid, H5_CLAIM, H5_EVIDENCE, ['老掌柜', '明德堂'], turn=45)
+    rec_cands = [c for c in stats['supersede_candidates'] if c.get('kind') == 'record']
+    assert 0 < len(rec_cands) <= 5
+    assert rec_cands[0]['id'] == 'rec_polar_last'
+    assert rec_cands[0]['drop'] == 'polarity'
+    assert rec_cands[0]['closed'] is False
+    # 少重叠的那条 overlap 应显著高于其后的 about 被拒项
+    assert rec_cands[0]['overlap_content'] >= 0.6
+    assert all(c['drop'] == 'about' for c in rec_cands[1:])
+    assert {c['id'] for c in rec_cands[1:]} == {f'rec_noise_{i}' for i in range(4)}
+    # 不写 records：噪声记录都没有被 superseded，polarity 那条也没被关
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    assert len(recs) == 13
+    assert all(not r.get('superseded_turn') for r in recs.values())
