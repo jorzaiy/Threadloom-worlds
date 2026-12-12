@@ -427,6 +427,134 @@ def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypa
     assert told_recs[0]['truth'] is True
 
 
+def test_facts_said_by_recorded_as_told_not_witnessed(tmp_path, monkeypatch):
+    """C1：facts 里某人说的话 → 听者 told/unknown，说话者本人不写，无 witnessed。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_speech_said_by'
+    claim = '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封'
+
+    stats = mr.ingest_turn_extraction(
+        sid,
+        43,
+        state={'onstage': ['周二'], 'location': '临街街口'},
+        parsed={
+            'facts': [{'content': claim, 'about': ['老掌柜', '明德堂'], 'said_by': '周二'}],
+            'told': [],
+            'corrections': [],
+        },
+        reply_hash='h43',
+        baseline_facts=[],
+    )
+
+    assert stats['facts_as_speech'] == 1
+    assert stats['facts_as_speech_fallback'] == 0
+    records = mr.load_records(sid)
+    assert [r for r in records if r['knowledge_source'] == 'witnessed'] == []
+    hero = [r for r in records if r['owner'] == '主角']
+    assert len(hero) == 1
+    assert hero[0]['knowledge_source'] == 'told'
+    assert hero[0]['told_by'] == '周二'
+    assert hero[0]['truth'] == 'unknown'
+    assert hero[0]['content'] == claim
+    assert [r for r in records if r['owner'] == '周二'] == []
+
+    facts = mr.load_world_facts(sid)
+    assert len(facts) == 1
+    assert facts[0]['authority'] == 'inferred'
+    assert facts[0]['said_by'] == '周二'
+
+    recalled = mr.recall_memory_for_turn(
+        sid,
+        query='老掌柜跑路',
+        state={'onstage': ['周二'], 'location': '临街街口'},
+        current_turn=43,
+        baseline_facts=[],
+    )
+    assert '（听周二说，' in recalled['recall_block']
+    assert '亲眼所见' not in recalled['recall_block']
+
+
+def test_facts_plain_event_still_witnessed_and_speech_fallbacks(tmp_path, monkeypatch, caplog):
+    """C1：无 said_by 的客观事件仍写 witnessed；兜底正则命中与不在场 said_by 两种情形。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_speech_fallback'
+    caplog.set_level('INFO')
+
+    stats = mr.ingest_turn_extraction(
+        sid,
+        1,
+        state={'onstage': ['周二']},
+        parsed={
+            'facts': [
+                {'content': '摊上摆着一排矮凳', 'about': ['馄饨摊']},
+                {'content': '周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路', 'about': ['老掌柜']},
+                {'content': '张三称药柜被撬走', 'about': ['药柜'], 'said_by': '张三'},
+            ],
+            'told': [],
+            'corrections': [],
+        },
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+
+    assert stats['facts_written'] == 3
+    assert stats['facts_as_speech'] == 1
+    assert stats['facts_as_speech_fallback'] == 1
+    records = mr.load_records(sid)
+
+    # 普通事件：在场两人各一条 witnessed
+    plain = [r for r in records if r['content'] == '摊上摆着一排矮凳']
+    assert {r['knowledge_source'] for r in plain} == {'witnessed'}
+    assert {r['owner'] for r in plain} == {'主角', '周二'}
+
+    # 兜底正则：内容不改，主角得到 told/told_by=周二
+    fallback = [r for r in records if r['owner'] == '主角' and r['told_by'] == '周二']
+    assert len(fallback) == 1
+    assert fallback[0]['knowledge_source'] == 'told'
+    assert fallback[0]['truth'] == 'unknown'
+    assert fallback[0]['content'] == '周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路'
+
+    # said_by 不在场：忽略 said_by，按原逻辑写 witnessed
+    offstage = [r for r in records if r['content'] == '张三称药柜被撬走']
+    assert {r['knowledge_source'] for r in offstage} == {'witnessed'}
+    assert {r['owner'] for r in offstage} == {'主角', '周二'}
+    facts = {f['content']: f for f in mr.load_world_facts(sid)}
+    assert facts['张三称药柜被撬走']['said_by'] == ''
+    assert any('Ignoring said_by=张三' in rec.message for rec in caplog.records)
+
+
+def test_facts_speech_deduped_against_same_turn_told(tmp_path, monkeypatch):
+    """C1：同轮 told[] 已有同 speaker→listener 且内容高度重叠时，不再重复写。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_speech_dedup'
+
+    mr.ingest_turn_extraction(
+        sid,
+        43,
+        state={'onstage': ['周二']},
+        parsed={
+            'facts': [{
+                'content': '明德堂老掌柜昨夜卷铺盖跑路',
+                'about': ['老掌柜'],
+                'said_by': '周二',
+            }],
+            'told': [{
+                'speaker': '周二',
+                'listener': '主角',
+                'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子早已关门且贴了官封',
+                'speaker_believes': True,
+            }],
+            'corrections': [],
+        },
+        reply_hash='h43',
+        baseline_facts=[],
+    )
+
+    hero_told = [r for r in mr.load_records(sid) if r['owner'] == '主角' and r['knowledge_source'] == 'told']
+    assert len(hero_told) == 1
+    assert hero_told[0]['content'] == '明德堂老掌柜昨夜卷铺盖跑路，铺子早已关门且贴了官封'
+
+
 def test_lying_modeling_via_speaker_believes_and_known_opposite(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path, records_enabled=True)
     sid = 'm1_lying'

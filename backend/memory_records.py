@@ -60,6 +60,12 @@ AUTHORITY_RANK: dict[str, int] = {
 
 _PROTAGONIST_ALIASES = {'主角', '你', '玩家', 'protagonist'}
 
+# facts 里「某人说的话」的兼职识别：说话者标记 + 常见说动词。
+_SPEECH_FALLBACK_RE = re.compile(
+    r'^([^，。：:]{1,12}?)(?:压低声音|低声|小声|悄声)?'
+    r'(告知|称|声称|自称|自述|说道|说|否认|叮嘱|透露|表示|坦言)'
+)
+
 _NON_NEGATION_WORDS: tuple[str, ...] = (
     '非常', '无非', '除非', '莫非', '是非', '出没', '埋没',
     '没想到', '没过多久', '没多久', '不由得', '不禁', '不得不',
@@ -253,6 +259,7 @@ def _normalize_world_fact(raw: dict) -> dict:
         'content': str(raw.get('content', '') or '').strip(),
         'about': _normalize_about(raw.get('about', [])),
         'authority': auth,
+        'said_by': canonical_owner(str(raw.get('said_by', '') or '').strip()),
         'source_refs': list(raw.get('source_refs', []) or []),
         'conflict_with': str(raw.get('conflict_with', '') or '').strip(),
         'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
@@ -366,6 +373,15 @@ def _extract_cjk_bigrams(text: str) -> set[str]:
     if len(clean) < 2:
         return {clean} if clean else set()
     return {clean[i:i + 2] for i in range(len(clean) - 1)}
+
+
+def _bigram_overlap(text_a: str, text_b: str) -> float:
+    """按较短一方的二字组集合计算重叠比例（0.0–1.0）。"""
+    a = _extract_cjk_bigrams(_fr_norm(str(text_a or '')))
+    b = _extract_cjk_bigrams(_fr_norm(str(text_b or '')))
+    if not a or not b:
+        return 0.0
+    return len(a & b) / min(len(a), len(b))
 
 
 def _has_negation_marker(text: str) -> bool:
@@ -1042,6 +1058,8 @@ def _upsert_world_fact(items: list[dict], new_fact: dict) -> dict:
             for ab in new_fact.get('about', []):
                 if ab not in it['about']:
                     it['about'].append(ab)
+            if new_fact.get('said_by') and not it.get('said_by'):
+                it['said_by'] = new_fact['said_by']
             return it
     items.append(new_fact)
     return new_fact
@@ -1096,6 +1114,8 @@ def ingest_turn_extraction(
         'corrections_blocked_card': 0,
         'facts_truncated_by_limit': 0,
         'told_truncated_by_limit': 0,
+        'facts_as_speech': 0,
+        'facts_as_speech_fallback': 0,
         'records_written': 0,
     }
 
@@ -1199,13 +1219,27 @@ def ingest_turn_extraction(
             stats['facts_truncated_by_limit'] = len(raw_facts) - max_facts
             raw_facts = raw_facts[:max_facts]
         if isinstance(raw_facts, list):
+            # 同轮 told[] 已成对的 speaker→listener，用于避免 facts 转述重复写一条
+            told_pairs: list[tuple[str, str, str]] = []
+            if isinstance(raw_told, list):
+                for item in raw_told:
+                    if not isinstance(item, dict):
+                        continue
+                    t_sp = canonical_owner(str(item.get('speaker', '') or '').strip())
+                    t_li = canonical_owner(str(item.get('listener', '') or '').strip())
+                    t_c = str(item.get('content', '') or '').strip()
+                    if t_sp and t_li and t_c:
+                        told_pairs.append((t_sp, t_li, t_c))
+
             for idx, item in enumerate(raw_facts):
                 if isinstance(item, str):
                     content = item.strip()
                     about = []
+                    said_by_raw = ''
                 elif isinstance(item, dict):
                     content = str(item.get('content', '') or '').strip()
                     about = _normalize_about(item.get('about', []))
+                    said_by_raw = str(item.get('said_by', '') or '').strip()
                 else:
                     continue
                 if not content:
@@ -1223,6 +1257,25 @@ def ingest_turn_extraction(
                         lie_excluded_listeners.add(lie_listener)
                 if skip_identical_lie:
                     continue
+
+                # 判断这条 fact 是否其实是「某人说的话」：显式 said_by 优先，否则用兜底正则
+                said_by = ''
+                said_by_fallback = False
+                if said_by_raw:
+                    cand_speaker = canonical_owner(said_by_raw)
+                    if cand_speaker and _is_actor_present(cand_speaker, present_actors):
+                        said_by = cand_speaker
+                    else:
+                        logger.info(
+                            'Ignoring said_by=%s (not onstage, turn=%d): %s', said_by_raw, turn, content,
+                        )
+                else:
+                    m_speech = _SPEECH_FALLBACK_RE.match(content)
+                    if m_speech:
+                        cand_speaker = canonical_owner(m_speech.group(1))
+                        if cand_speaker and _is_actor_present(cand_speaker, present_actors):
+                            said_by = cand_speaker
+                            said_by_fallback = True
 
                 conflict = find_higher_authority_conflict(
                     content, about, 'inferred', facts, baseline_facts=b_facts,
@@ -1253,13 +1306,47 @@ def ingest_turn_extraction(
                     'content': content,
                     'about': about,
                     'authority': 'inferred',
+                    'said_by': said_by,
                     'source_refs': copy.deepcopy(source_refs),
                     'conflict_with': c_with,
                     'conflict_reason': c_reason,
                 }))
                 stats['facts_written'] += 1
 
-                # 只给本轮在场者写入 witnessed（排除被该句谎言蒙蔽的 listener）；不在场者绝不写 witnessed
+                if said_by:
+                    # 某人说的话：只给听者写 told（说话者本人不写），不写 witnessed
+                    stats['facts_as_speech'] += 1
+                    if said_by_fallback:
+                        stats['facts_as_speech_fallback'] += 1
+                    for actor in present_actors:
+                        if actor == said_by or actor in lie_excluded_listeners:
+                            continue
+                        if any(
+                            sp == said_by and li == actor and _bigram_overlap(content, tc) >= 0.6
+                            for sp, li, tc in told_pairs
+                        ):
+                            continue
+                        rid = make_record_id(actor, content, 'told', turn, salt=f'speech_{idx}')
+                        _upsert_record(records, _normalize_record({
+                            'id': rid,
+                            'owner': actor,
+                            'about': about,
+                            'content': content,
+                            'knowledge_source': 'told',
+                            'certainty': DEFAULT_CERTAINTY['told'],
+                            'truth': 'unknown',
+                            'told_by': said_by,
+                            'lie_ref': '',
+                            'source_refs': copy.deepcopy(source_refs),
+                            'created_turn': turn,
+                            'last_hit_turn': turn,
+                            'importance': 0.65,
+                            'conflict_with': c_with,
+                            'conflict_reason': c_reason,
+                        }))
+                    continue
+
+                # 只给本轮在场者写入 witnessed（排除被该句谎言蒙蔽的 listener）；不在场者绝不写 witnessed；不在场者绝不写 witnessed
                 for actor in present_actors:
                     if actor in lie_excluded_listeners:
                         continue
@@ -1476,7 +1563,8 @@ def ingest_turn_extraction(
 
     logger.info(
         'Memory extraction turn=%d raw_facts=%d raw_told=%d facts_truncated=%d told_truncated=%d '
-        'rejected_conflict=%d rejected_offstage=%d corrections_blocked=%d records_written=%d lies=%d',
+        'rejected_conflict=%d rejected_offstage=%d corrections_blocked=%d records_written=%d lies=%d '
+        'facts_as_speech=%d facts_as_speech_fallback=%d',
         turn,
         stats['raw_facts_count'],
         stats['raw_told_count'],
@@ -1487,6 +1575,8 @@ def ingest_turn_extraction(
         stats['corrections_blocked_card'],
         stats['records_written'],
         stats['lies_modeled'],
+        stats['facts_as_speech'],
+        stats['facts_as_speech_fallback'],
     )
     return stats
 
