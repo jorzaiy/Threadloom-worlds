@@ -1105,6 +1105,90 @@ _RETRACTED_FACT_MAX_CLOSE = 2
 _RETRACTED_MATCH_THRESHOLD = 0.5
 _REASON_REF_RE = re.compile(r'^turn-(\d+)$')
 
+# F1：retracted 匹配的否定/否认标记（只用于此处，不改 _NEGATION_TOKENS）。
+# 候选与 retracted 的「是否含否定」必须一致，否则视为「证据」而不是「旧说法」。
+_RETRACTED_POLARITY_MARKERS: tuple[str, ...] = (
+    '否认', '并未', '未曾', '从未', '不曾', '没有', '没', '未',
+    '不是', '并非', '不', '实际', '其实', '辟谣', '假的', '谣传', '误传',
+)
+
+
+def _retracted_has_polarity(text: str) -> bool:
+    """是否含否定/否认标记；先剔除非否定词（不禁、不由得…）避免单字「不」「没」误判。"""
+    plain = str(text or '')
+    for w in _NON_NEGATION_WORDS:
+        plain = plain.replace(w, '')
+    return any(m in plain for m in _RETRACTED_POLARITY_MARKERS)
+
+
+def _retracted_collect(
+    items: list[dict],
+    *,
+    owner: str,
+    content: str,
+    about: list[str],
+    evidence: str,
+    ref_turn: int,
+    fact_mode: bool = False,
+    trace: list[dict] | None = None,
+) -> list[tuple[float, int, dict]]:
+    """收集所有过关候选，按重叠度降序（同分按 created_turn 升序）返回。"""
+    retracted_polar = _retracted_has_polarity(content)
+    passed: list[tuple[float, int, dict]] = []
+    for it in items:
+        tid = str(it.get('id', '') or '')
+        if fact_mode:
+            if str(it.get('authority', 'inferred')) != 'inferred':
+                continue
+            if not it.get('active', True):
+                continue
+            if str(it.get('origin', '') or '') == 'secret':
+                continue
+            ref_turns = [_ref_turn_number(r) or 0 for r in (it.get('source_refs') or [])]
+            if ref_turns and max(ref_turns) >= ref_turn:
+                continue
+            it_about = list(it.get('about') or [])
+            created = max(ref_turns) if ref_turns else 0
+        else:
+            if not it.get('active', True):
+                continue
+            if it.get('pinned') or it.get('flagged_wrong'):
+                continue
+            if str(it.get('origin', '') or '') == 'secret':
+                continue
+            created = int(it.get('created_turn', 0) or 0)
+            if created >= ref_turn:
+                continue
+            if canonical_owner(it.get('owner', '')) != owner:
+                continue
+            it_about = list(it.get('about') or [])
+        if about and it_about and not (set(about) & set(it_about)):
+            continue
+        content_text = str(it.get('content', '') or '')
+        ov = _bigram_overlap(content_text, content)
+        drop = ''
+        if ov < _RETRACTED_MATCH_THRESHOLD:
+            drop = 'low_overlap'
+        elif _retracted_has_polarity(content_text) != retracted_polar:
+            drop = 'polarity'
+        elif evidence:
+            ev_ov = _bigram_overlap(content_text, evidence)
+            if ev_ov >= ov:
+                drop = 'evidence'
+        if trace is not None:
+            trace.append({
+                'id': tid,
+                'content': content_text[:60],
+                'overlap_content': round(ov, 3),
+                'overlap_evidence': round(_bigram_overlap(content_text, evidence), 3) if evidence else None,
+                'drop': drop,
+            })
+        if drop:
+            continue
+        passed.append((ov, created, it))
+    passed.sort(key=lambda x: (-x[0], x[1]))
+    return passed
+
 
 def _ref_turn_from_turn_id(turn_id: str) -> int:
     m = _REASON_REF_RE.match(str(turn_id or '').strip())
@@ -1125,6 +1209,8 @@ def _apply_retracted_supersede(
     cur_turn = int(turn or 0)
     cur_ref = str(turn_id or (f'turn-{cur_turn:04d}' if cur_turn else '')).strip()
     ref_turn = _ref_turn_from_turn_id(cur_ref) or cur_turn
+    # 每条 retracted 的实算结果，便于试用时抽查（不进持久化）
+    stats.setdefault('supersede_candidates', [])
 
     for raw in (retracted_items or [])[:_RETRACTED_MAX_ITEMS]:
         if isinstance(raw, str):
@@ -1152,25 +1238,15 @@ def _apply_retracted_supersede(
             owners = [owner]
 
         for ow in owners:
+            trace: list[dict] = []
+            passed = _retracted_collect(
+                records, owner=ow, content=content, about=about, evidence=evidence,
+                ref_turn=ref_turn, fact_mode=False, trace=trace,
+            )
             closed = 0
-            for rec in records:
+            for ov, _created, rec in passed:
                 if closed >= _RETRACTED_RECORD_MAX_CLOSE:
                     break
-                if not rec.get('active', True):
-                    continue
-                if rec.get('pinned') or rec.get('flagged_wrong'):
-                    continue
-                if str(rec.get('origin', '') or '') == 'secret':
-                    continue
-                if int(rec.get('created_turn', 0) or 0) >= ref_turn:
-                    continue
-                if canonical_owner(rec.get('owner', '')) != ow:
-                    continue
-                rec_about = list(rec.get('about') or [])
-                if about and rec_about and not (set(about) & set(rec_about)):
-                    continue
-                if _bigram_overlap(rec.get('content', ''), content) < _RETRACTED_MATCH_THRESHOLD:
-                    continue
                 if int(rec.get('superseded_turn', 0) or 0) == ref_turn:
                     closed += 1
                     continue
@@ -1180,33 +1256,28 @@ def _apply_retracted_supersede(
                 stats['records_superseded'] = stats.get('records_superseded', 0) + 1
                 closed += 1
                 logger.info(
-                    'Supersede record turn=%d id=%s owner=%s content=%s evidence=%s',
-                    ref_turn, rec.get('id', ''), ow, rec.get('content', ''), evidence,
+                    'Supersede record turn=%d id=%s owner=%s overlap=%.2f content=%s evidence=%s',
+                    ref_turn, rec.get('id', ''), ow, ov, rec.get('content', ''), evidence,
                 )
+            stats['supersede_candidates'].append({
+                'kind': 'record', 'owner': ow, 'content': content, 'evidence': evidence,
+                'candidates': trace, 'closed': closed,
+            })
             if closed:
                 stats['retracted_matched'] = stats.get('retracted_matched', 0) + 1
             else:
                 stats['retracted_unmatched'] = stats.get('retracted_unmatched', 0) + 1
 
         # world_facts：只动 inferred，card/lorebook/player_correction 一律不动
+        ftrace: list[dict] = []
+        fpassed = _retracted_collect(
+            facts, owner='', content=content, about=about, evidence=evidence,
+            ref_turn=ref_turn, fact_mode=True, trace=ftrace,
+        )
         closed_f = 0
-        for fact in facts:
+        for ov, _created, fact in fpassed:
             if closed_f >= _RETRACTED_FACT_MAX_CLOSE:
                 break
-            if str(fact.get('authority', 'inferred')) != 'inferred':
-                continue
-            if not fact.get('active', True):
-                continue
-            if str(fact.get('origin', '') or '') == 'secret':
-                continue
-            ref_turns = [_ref_turn_number(r) or 0 for r in (fact.get('source_refs') or [])]
-            if ref_turns and max(ref_turns) >= ref_turn:
-                continue
-            f_about = list(fact.get('about') or [])
-            if about and f_about and not (set(about) & set(f_about)):
-                continue
-            if _bigram_overlap(fact.get('content', ''), content) < _RETRACTED_MATCH_THRESHOLD:
-                continue
             if int(fact.get('superseded_turn', 0) or 0) == ref_turn:
                 closed_f += 1
                 continue
@@ -1216,9 +1287,13 @@ def _apply_retracted_supersede(
             stats['facts_superseded'] = stats.get('facts_superseded', 0) + 1
             closed_f += 1
             logger.info(
-                'Supersede world_fact turn=%d id=%s content=%s evidence=%s',
-                ref_turn, fact.get('id', ''), fact.get('content', ''), evidence,
+                'Supersede world_fact turn=%d id=%s overlap=%.2f content=%s evidence=%s',
+                ref_turn, fact.get('id', ''), ov, fact.get('content', ''), evidence,
             )
+        stats['supersede_candidates'].append({
+            'kind': 'world_fact', 'content': content, 'evidence': evidence,
+            'candidates': ftrace, 'closed': closed_f,
+        })
 
 
 def ingest_turn_extraction(
@@ -1260,6 +1335,7 @@ def ingest_turn_extraction(
         'retracted_unmatched': 0,
         'records_superseded': 0,
         'facts_superseded': 0,
+        'supersede_candidates': [],
         'records_written': 0,
     }
 
@@ -1747,6 +1823,8 @@ def ingest_turn_extraction(
         stats['records_superseded'],
         stats['facts_superseded'],
     )
+    # 仅供调试/试用抽查，不落盘
+    stats.pop('supersede_candidates', None)
     return stats
 
 

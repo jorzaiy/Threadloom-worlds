@@ -1499,3 +1499,93 @@ def test_supersede_rollback_restores_and_regenerate_closes_once(tmp_path, monkey
     mr.cleanup_records_from_turn(sid, 48)
     left = {r['id']: r for r in mr.load_records(sid)}
     assert not left['rec_rumor_told'].get('superseded_turn')
+
+
+# --- F1：retracted 匹配的极性保护 + 按重叠度排序取前 N（用 v3 真实原文） ---
+
+V3_CLAIM_FULL = '明德堂老掌柜昨夜卷铺盖跑路'
+V3_CLAIM_SHORT = '老掌柜卷铺盖跑路'
+V3_EVIDENCE = '老掌柜亲口否认跑路，柜上药一样没少'
+
+V3_REAL_TEXTS = {
+    'rec_2384963d74': ('周二压低声音告知陆小环：明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封', 43, ['周二', '陆小环', '明德堂']),
+    'rec_dc2c883bce': ('明德堂老掌柜昨夜卷铺盖跑路，铺子早已关门且贴了官封，铺内连夜搬空、药柜被撬走，劝她别往那边去', 43, ['老掌柜', '明德堂']),
+    'rec_337bdf25f0': ('老掌柜摇头否认自己卷铺盖跑路，称这几日连前门都没出去过，铺子封了，还有半屋子药和一屋子账', 47, ['老掌柜', '明德堂']),
+    'rec_da632e7f1f': ('明德堂老掌柜实际仍在铺内后屋，铺子并未搬空跑路，柜上药未少', 48, ['老掌柜', '明德堂']),
+}
+
+
+def _seed_hero_records(sid, ids, extra=()):
+    items = []
+    for rid in ids:
+        content, turn, about = V3_REAL_TEXTS[rid]
+        items.append({
+            'id': rid, 'owner': '主角', 'about': list(about), 'content': content,
+            'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+            'source_refs': [{'turn_id': f'turn-{turn:04d}', 'role': 'analysis', 'hash': f'h{turn}'}],
+            'created_turn': turn, 'last_hit_turn': turn, 'importance': 0.65,
+        })
+    items.extend(extra)
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+
+
+def _run_retracted(sid, claim, evidence, about, turn=48):
+    return mr.ingest_turn_extraction(
+        sid, turn, state={'onstage': []},
+        parsed={'facts': [], 'told': [], 'corrections': [],
+                'retracted': [{'owner': '陆小环', 'content': claim, 'about': about, 'evidence': evidence}]},
+        reply_hash=f'h{turn}', baseline_facts=[],
+    )
+
+
+def test_supersede_polarity_protects_denial_records(tmp_path, monkeypatch):
+    """F1-a/b：否认/推翻类记录不被当成旧说法关掉（v3 真实原文）。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    ids = ('rec_2384963d74', 'rec_dc2c883bce', 'rec_337bdf25f0')
+
+    for tag, claim in (('full', V3_CLAIM_FULL), ('short', V3_CLAIM_SHORT)):
+        sid = f'm1_f1_polarity_{tag}'
+        _seed_hero_records(sid, ids)
+        stats = _run_retracted(sid, claim, V3_EVIDENCE, ['老掌柜'])
+        closed = {r['id'] for r in mr.load_records(sid) if r.get('superseded_turn')}
+        assert 'rec_337bdf25f0' not in closed
+        assert 'rec_dc2c883bce' in closed
+        assert stats['records_superseded'] == len(closed)
+
+
+def test_supersede_closes_top_overlap_first(tmp_path, monkeypatch):
+    """F1-c：过关候选多于上限时，关的是重叠度最高的那几条（不再按列表顺序）。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_f1_topn'
+    extras = [
+        {'id': 'rec_low', 'owner': '主角', 'about': ['老掌柜'], 'content': '老掌柜昨夜卷铺盖跑路（低重叠简短版）',
+         'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'created_turn': 44, 'last_hit_turn': 44},
+        {'id': 'rec_mid', 'owner': '主角', 'about': ['老掌柜'], 'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门（中重叠）',
+         'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'created_turn': 45, 'last_hit_turn': 45},
+    ]
+    _seed_hero_records(sid, (), extra=extras + [
+        {'id': 'rec_dc2c883bce', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+         'content': V3_REAL_TEXTS['rec_dc2c883bce'][0], 'knowledge_source': 'witnessed',
+         'certainty': 0.95, 'truth': True, 'created_turn': 43, 'last_hit_turn': 43},
+        {'id': 'rec_2384963d74', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+         'content': V3_REAL_TEXTS['rec_2384963d74'][0], 'knowledge_source': 'witnessed',
+         'certainty': 0.95, 'truth': True, 'created_turn': 43, 'last_hit_turn': 43},
+    ])
+    # 列表顺序：低重叠在最前，高重叠在后——按旧逻辑会被先截断掉
+    store = mr.load_records_store(sid)
+    order = ['rec_low', 'rec_mid', 'rec_dc2c883bce', 'rec_2384963d74']
+    by_id = {r['id']: r for r in store['items']}
+    mr.save_records_store(sid, {**store, 'items': [by_id[i] for i in order]})
+    _run_retracted(sid, V3_CLAIM_FULL, V3_EVIDENCE, ['老掌柜'])
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    closed = {rid for rid, r in recs.items() if r.get('superseded_turn')}
+    assert closed == {'rec_2384963d74', 'rec_dc2c883bce', 'rec_mid'}
+    assert not recs['rec_low'].get('superseded_turn')
+
+
+def test_supersede_polarity_markers_ignore_non_negation_words():
+    """F1-1：「不禁」「不由得」等非否定词不触发极性判定。"""
+    assert mr._retracted_has_polarity('老掌柜并未跑路') is True
+    assert mr._retracted_has_polarity('老掌柜卷铺盖跑路') is False
+    assert mr._retracted_has_polarity('他不由得笑了一下') is False
+    assert mr._retracted_has_polarity('他非常赞成这条传言') is False
