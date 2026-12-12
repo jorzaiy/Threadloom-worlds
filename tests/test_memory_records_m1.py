@@ -2081,3 +2081,67 @@ def test_h4_flag_without_source_refs_does_not_fan_out(tmp_path, monkeypatch):
     _seed_h4_fanout(sid, refs=[])
     res = mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
     assert res['affected_ids'] == ['rec_h4_0']
+
+
+# ---------------------------------------------------------------------------
+# H4-2：小结失败路径记录 finish_reason
+# ---------------------------------------------------------------------------
+
+def test_h4_summary_parse_failure_logs_finish_reason(tmp_path, monkeypatch, caplog):
+    """H4-2：回复不可解析时，在 ERROR 之前落一行含 finish_reason 的 WARNING。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_h4_2_warn'
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我推门进屋'},
+        {'role': 'assistant', 'content': '屋内点着一盏油灯。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+    bad_reply = '{"summary": "队正只说一声'
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: (bad_reply, {'finish_reason': 'length', 'output_tokens': 4000}),
+    )
+
+    import logging
+    import pytest
+    caplog.set_level(logging.WARNING, logger='threadloom.simple_memory')
+    with pytest.raises(ValueError):
+        sm.generate_turn_summary(sid, 1)
+
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    target = [ln for ln in lines if 'summary JSON unparsable' in ln]
+    assert len(target) == 1
+    assert 'Turn 1' in target[0]
+    assert 'finish_reason=length' in target[0]
+    assert 'output_tokens=4000' in target[0]
+    assert f'output_chars={len(bad_reply)}' in target[0]
+
+
+def test_h4_summary_parse_failure_warns_before_error(tmp_path, monkeypatch, caplog):
+    """H4-2：_process_turn_summary 的 ERROR 之前该 WARNING 已落盘。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=False)
+    sid = 'm1_h4_2_order'
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我推门进屋'},
+        {'role': 'assistant', 'content': '屋内点着一盏油灯。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+    monkeypatch.setattr(
+        'simple_memory.call_model',
+        lambda cfg, sys_p, usr_p: ('not json at all', {'finish_reason': 'stop', 'output_tokens': 12}),
+    )
+
+    import logging
+    caplog.set_level(logging.DEBUG, logger='threadloom.simple_memory')
+    sm.upsert_turn_summary(sid, {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': 'h1', 'status': 'pending'})
+    t_rec = sm._find_turn_record(sid, 1)
+    sm._process_turn_summary(sid, t_rec, None)
+
+    msgs = [r.getMessage() for r in caplog.records]
+    warn_idx = [i for i, m in enumerate(msgs) if 'summary JSON unparsable' in m]
+    err_idx = [i for i, m in enumerate(msgs) if 'Failed to generate turn summary' in m]
+    assert warn_idx and err_idx
+    assert warn_idx[0] < err_idx[0]
+    assert 'finish_reason=stop' in msgs[warn_idx[0]]

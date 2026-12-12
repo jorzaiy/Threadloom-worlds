@@ -620,6 +620,18 @@ def verify_and_restore_stars(new_content: str, prev_content: str) -> tuple[str, 
 # 同步生成函数 (Generation Functions)
 # ---------------------------------------------------------------------------
 
+def _log_summary_parse_failure(turn: int, usage: dict | None, reply: str) -> None:
+    """H4-2：小结 JSON 不可解析时先落一行 WARNING（在 _process_turn_summary 的 ERROR 之前）。"""
+    u = usage if isinstance(usage, dict) else {}
+    logger.warning(
+        'Turn %d summary JSON unparsable: finish_reason=%s output_tokens=%d output_chars=%d',
+        int(turn),
+        u.get('finish_reason'),
+        int(u.get('output_tokens', 0) or 0),
+        len(str(reply or '')),
+    )
+
+
 def _parse_json_from_reply(text: str) -> dict:
     s = str(text or '').strip()
     if s.startswith('```'):
@@ -798,9 +810,11 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         parsed = _parse_json_from_reply(reply)
     except ValueError:
         if not is_records_enabled():
+            _log_summary_parse_failure(turn, usage, reply)
             raise
         recovered, reason = _recover_base_summary_from_truncated_json(reply)
         if recovered is None:
+            _log_summary_parse_failure(turn, usage, reply)
             raise
         logger.warning(
             'Turn %d summary JSON truncated in records fields (%s); keeping base summary/state and dropping records extraction',
