@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """M1 单元测试：主观记录、客观事实、在场校验、说谎建模、一致性裁决、secrets 迁移与开关。"""
+import copy
 import json
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ import simple_memory as sm
 from server import Handler
 
 
-def _patch_env(monkeypatch, tmp_path, *, records_enabled=True, conflict_downgrade=False):
+def _patch_env(monkeypatch, tmp_path, *, records_enabled=True, conflict_downgrade=False, supersede_enabled=False):
     def _fake_resolve(sid, create=False):
         d = tmp_path / sid
         if create:
@@ -24,7 +25,11 @@ def _patch_env(monkeypatch, tmp_path, *, records_enabled=True, conflict_downgrad
     monkeypatch.setattr('runtime_store.resolve_session_dir', _fake_resolve)
     monkeypatch.setattr(
         'memory_records.load_runtime_config',
-        lambda: {'memory': {'records_enabled': records_enabled, 'conflict_downgrade': conflict_downgrade}},
+        lambda: {'memory': {
+            'records_enabled': records_enabled,
+            'conflict_downgrade': conflict_downgrade,
+            'supersede_enabled': supersede_enabled,
+        }},
     )
     monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
 
@@ -1296,3 +1301,201 @@ def test_truncation_inside_retracted_keeps_summary_and_state():
     assert recovered['summary'] == '主角见到老掌柜。'
     assert recovered['state']['location'] == '明德堂后屋'
     assert 'truncated in/after' in reason
+
+
+def _seed_v3_rumor(sid):
+    """造 v3 真实场景：T43 周二告知「老掌柜跑路」，主角得 told；同时有一条 witnessed 版本的旧传言。"""
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': [
+        {
+            'id': 'rec_rumor_told', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+            'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封',
+            'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'told_by': '周二',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.65,
+        },
+        {
+            'id': 'rec_rumor_wit', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+            'content': '明德堂老掌柜卷铺盖跑路，铺子已关门',
+            'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.7,
+        },
+        {
+            'id': 'rec_pinned', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+            'content': '明德堂老掌柜卷铺盖跑路（已置顶）',
+            'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'told_by': '周二',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.65, 'pinned': True,
+        },
+        {
+            'id': 'rec_flagged', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+            'content': '明德堂老掌柜卷铺盖跑路（已标错）',
+            'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.65, 'flagged_wrong': True,
+        },
+        {
+            'id': 'rec_secret', 'owner': '主角', 'about': ['老掌柜', '明德堂'],
+            'content': '明德堂老掌柜卷铺盖跑路（秘密来源）',
+            'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True, 'origin': 'secret',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.7,
+        },
+        {
+            'id': 'rec_unrelated', 'owner': '主角', 'about': ['药铺'],
+            'content': '柜上摆着一排矮凳',
+            'knowledge_source': 'witnessed', 'certainty': 0.95, 'truth': True,
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'created_turn': 43, 'last_hit_turn': 43, 'importance': 0.5,
+        },
+    ]})
+    mr.save_world_facts_store(sid, {'version': 1, 'items': [
+        {
+            'id': 'fact_rumor', 'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门',
+            'about': ['老掌柜', '明德堂'], 'authority': 'inferred',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'active': True,
+        },
+        {
+            'id': 'fact_card', 'content': '明德堂老掌柜卷铺盖跑路',
+            'about': ['老掌柜', '明德堂'], 'authority': 'card',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'active': True,
+        },
+        {
+            'id': 'fact_lore', 'content': '明德堂老掌柜卷铺盖跑路（世界书）',
+            'about': ['老掌柜', '明德堂'], 'authority': 'lorebook',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'active': True,
+        },
+        {
+            'id': 'fact_corr', 'content': '明德堂老掌柜卷铺盖跑路（玩家纠正）',
+            'about': ['老掌柜', '明德堂'], 'authority': 'player_correction',
+            'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+            'active': True,
+        },
+    ]})
+
+
+RETRACTED_PAYLOAD = {
+    'facts': [],
+    'told': [],
+    'corrections': [],
+    'retracted': [
+        {'owner': '陆小环', 'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封',
+         'about': ['老掌柜', '明德堂'], 'evidence': '主角亲眼见老掌柜仍坐在柜台后'},
+        {'owner': '陆小环', 'content': '明德堂老掌柜卷铺盖跑路，铺子已关门',
+         'about': ['老掌柜', '明德堂'], 'evidence': '后屋门缝一开，老掌柜仍坐在柜台后'},
+    ],
+}
+
+
+def test_supersede_disabled_does_not_touch_records(tmp_path, monkeypatch):
+    """D2-b：开关关时与 D1 一致，不改任何记录。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=False)
+    sid = 'm1_sup_off'
+    _seed_v3_rumor(sid)
+    stats = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': [], 'location': '明德堂后屋'},
+        parsed=copy.deepcopy(RETRACTED_PAYLOAD), reply_hash='h48', baseline_facts=[],
+    )
+    assert stats['retracted_raw_count'] == 2
+    assert stats['records_superseded'] == 0
+    assert stats['facts_superseded'] == 0
+    assert all(not r.get('superseded_turn') for r in mr.load_records(sid))
+    assert all(not f.get('superseded_turn') for f in mr.load_world_facts(sid))
+
+
+def test_supersede_closes_old_claims_and_drops_from_recall(tmp_path, monkeypatch, caplog):
+    """D2-a/c/d/f：关闭旧说法；置顶/标错/secret/无关/card/lorebook/player_correction 一律不动。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_sup_on'
+    _seed_v3_rumor(sid)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    caplog.set_level('INFO')
+    stats = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': [], 'location': '明德堂后屋'},
+        parsed=copy.deepcopy(RETRACTED_PAYLOAD), reply_hash='h48', baseline_facts=[],
+    )
+    assert stats['records_superseded'] == 2
+    assert stats['facts_superseded'] == 1
+    assert stats['retracted_matched'] == 2
+    assert stats['retracted_unmatched'] == 0
+
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    for rid in ('rec_rumor_told', 'rec_rumor_wit'):
+        assert recs[rid]['superseded_turn'] == 48
+        assert recs[rid]['superseded_ref'] == 'turn-0048'
+        assert recs[rid]['superseded_reason']
+        assert recs[rid]['active'] is True          # 不删、不改 active
+    for rid in ('rec_pinned', 'rec_flagged', 'rec_secret', 'rec_unrelated'):
+        assert not recs[rid].get('superseded_turn'), rid
+
+    fs = {f['id']: f for f in mr.load_world_facts(sid)}
+    assert fs['fact_rumor']['superseded_turn'] == 48
+    for fid in ('fact_card', 'fact_lore', 'fact_corr'):
+        assert not fs[fid].get('superseded_turn'), fid
+
+    assert any('Supersede record' in rec.message for rec in caplog.records)
+    assert any(
+        'retracted_matched=2' in rec.message and 'records_superseded=2' in rec.message
+        and 'facts_superseded=1' in rec.message
+        for rec in caplog.records if rec.levelname == 'INFO'
+    )
+
+    res = mr.recall_memory_for_turn(
+        sid, query='老掌柜跑路', state={'location': '临街街口'}, current_turn=49, baseline_facts=[],
+    )
+    trace_by_id = {t['id']: t for t in res['injection_trace']}
+    assert trace_by_id['rec_rumor_told']['drop_reason'] == 'superseded'
+    assert trace_by_id['rec_rumor_wit']['drop_reason'] == 'superseded'
+    # 被关闭的两条不再注入（置顶/secret/玩家纠正等不受影响，仍会按各自规则出现）
+    assert '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封' not in res['recall_block']
+    assert '明德堂老掌柜卷铺盖跑路，铺子已关门' not in res['recall_block']
+    # 主角已知集合也排除 superseded（world_facts 的 inferred 旧说法不再算“已知”）
+    assert not any(t.get('id') == 'fact_rumor' and t.get('injected') for t in res['injection_trace'])
+
+
+def test_supersede_rollback_restores_and_regenerate_closes_once(tmp_path, monkeypatch):
+    """D2-e：回滚清空三字段并重新召回；同轮 regenerate 不重复关闭、也不漏恢复。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_sup_rollback'
+    _seed_v3_rumor(sid)
+    mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': []},
+        parsed=copy.deepcopy(RETRACTED_PAYLOAD), reply_hash='h48', baseline_facts=[],
+    )
+    assert {r['id']: r for r in mr.load_records(sid)}['rec_rumor_told']['superseded_turn'] == 48
+
+    # regen 同轮：先 cleanup(turn=48) → 恢复；重复 ingest 只关一次
+    mr.cleanup_records_for_turn(sid, 48)
+    restored = {r['id']: r for r in mr.load_records(sid)}
+    assert not restored['rec_rumor_told'].get('superseded_turn')
+    assert not {f['id']: f for f in mr.load_world_facts(sid)}['fact_rumor'].get('superseded_turn')
+
+    stats2 = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': []},
+        parsed=copy.deepcopy(RETRACTED_PAYLOAD), reply_hash='h48', baseline_facts=[],
+    )
+    assert stats2['records_superseded'] == 2
+    again = {r['id']: r for r in mr.load_records(sid)}
+    assert again['rec_rumor_told']['superseded_turn'] == 48
+
+    # 不回滚直接重复 ingest：不重复计
+    stats3 = mr.ingest_turn_extraction(
+        sid, 48, state={'onstage': []},
+        parsed=copy.deepcopy(RETRACTED_PAYLOAD), reply_hash='h48', baseline_facts=[],
+    )
+    assert stats3['records_superseded'] == 0
+
+    # 回滚到更早轮次：49 轮关闭也会被清
+    mr.ingest_turn_extraction(
+        sid, 49, state={'onstage': []},
+        parsed={'facts': [], 'told': [], 'corrections': [], 'retracted': [
+            {'owner': '陆小环', 'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子关门且门上贴了官封',
+             'about': ['老掌柜'], 'evidence': '亲眼所见'},
+        ]}, reply_hash='h49', baseline_facts=[],
+    )
+    mr.cleanup_records_from_turn(sid, 48)
+    left = {r['id']: r for r in mr.load_records(sid)}
+    assert not left['rec_rumor_told'].get('superseded_turn')

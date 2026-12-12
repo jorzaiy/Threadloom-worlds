@@ -123,6 +123,16 @@ def is_conflict_downgrade_enabled() -> bool:
         return False
 
 
+def is_supersede_enabled() -> bool:
+    """读取 config 中的 memory.supersede_enabled 开关，默认 False（retracted 只解析不生效）。"""
+    try:
+        cfg = load_runtime_config() or {}
+        mem = cfg.get('memory', {}) or {}
+        return bool(mem.get('supersede_enabled', False))
+    except Exception:
+        return False
+
+
 def get_extract_limits() -> tuple[int, int]:
     """读取每轮抽取上限 (extract_max_facts, extract_max_told)，默认 (6, 4)。"""
     try:
@@ -246,6 +256,9 @@ def _normalize_record(raw: dict) -> dict:
         'origin': str(raw.get('origin', '') or '').strip(),
         'secret_group_id': str(raw.get('secret_group_id', '') or '').strip(),
         'secret_role': str(raw.get('secret_role', '') or '').strip(),
+        'superseded_turn': int(raw.get('superseded_turn', 0) or 0),
+        'superseded_ref': str(raw.get('superseded_ref', '') or '').strip(),
+        'superseded_reason': str(raw.get('superseded_reason', '') or '').strip(),
         'active': bool(raw.get('active', True)),
     }
 
@@ -265,6 +278,9 @@ def _normalize_world_fact(raw: dict) -> dict:
         'conflict_reason': str(raw.get('conflict_reason', '') or '').strip(),
         'origin': str(raw.get('origin', '') or '').strip(),
         'secret_group_id': str(raw.get('secret_group_id', '') or '').strip(),
+        'superseded_turn': int(raw.get('superseded_turn', 0) or 0),
+        'superseded_ref': str(raw.get('superseded_ref', '') or '').strip(),
+        'superseded_reason': str(raw.get('superseded_reason', '') or '').strip(),
         'active': bool(raw.get('active', True)),
     }
 
@@ -1083,6 +1099,128 @@ def _upsert_record(items: list[dict], new_rec: dict) -> dict:
     return new_rec
 
 
+_RETRACTED_MAX_ITEMS = 2
+_RETRACTED_RECORD_MAX_CLOSE = 3
+_RETRACTED_FACT_MAX_CLOSE = 2
+_RETRACTED_MATCH_THRESHOLD = 0.5
+_REASON_REF_RE = re.compile(r'^turn-(\d+)$')
+
+
+def _ref_turn_from_turn_id(turn_id: str) -> int:
+    m = _REASON_REF_RE.match(str(turn_id or '').strip())
+    return int(m.group(1)) if m else 0
+
+
+def _apply_retracted_supersede(
+    records: list[dict],
+    facts: list[dict],
+    retracted_items: list,
+    turn: int,
+    turn_id: str,
+    stats: dict,
+    *,
+    present_actors: list[str] | None = None,
+) -> None:
+    """D2：按小结声明的 retracted 关闭旧值（只写 superseded_* 三字段，不删、不改 active）。"""
+    cur_turn = int(turn or 0)
+    cur_ref = str(turn_id or (f'turn-{cur_turn:04d}' if cur_turn else '')).strip()
+    ref_turn = _ref_turn_from_turn_id(cur_ref) or cur_turn
+
+    for raw in (retracted_items or [])[:_RETRACTED_MAX_ITEMS]:
+        if isinstance(raw, str):
+            owner_raw = ''
+            content = raw.strip()
+            about: list[str] = []
+            evidence = ''
+        elif isinstance(raw, dict):
+            owner_raw = str(raw.get('owner', '') or '').strip()
+            content = str(raw.get('content', '') or '').strip()
+            about = _normalize_about(raw.get('about', []))
+            evidence = str(raw.get('evidence', '') or '').strip()
+        else:
+            continue
+        if not content:
+            continue
+
+        owner = canonical_owner(owner_raw)
+        if owner and is_protagonist_alias(owner):
+            owners = ['主角']
+        elif not owner:
+            # 未给 owner：保守地只尝试主角
+            owners = ['主角']
+        else:
+            owners = [owner]
+
+        for ow in owners:
+            closed = 0
+            for rec in records:
+                if closed >= _RETRACTED_RECORD_MAX_CLOSE:
+                    break
+                if not rec.get('active', True):
+                    continue
+                if rec.get('pinned') or rec.get('flagged_wrong'):
+                    continue
+                if str(rec.get('origin', '') or '') == 'secret':
+                    continue
+                if int(rec.get('created_turn', 0) or 0) >= ref_turn:
+                    continue
+                if canonical_owner(rec.get('owner', '')) != ow:
+                    continue
+                rec_about = list(rec.get('about') or [])
+                if about and rec_about and not (set(about) & set(rec_about)):
+                    continue
+                if _bigram_overlap(rec.get('content', ''), content) < _RETRACTED_MATCH_THRESHOLD:
+                    continue
+                if int(rec.get('superseded_turn', 0) or 0) == ref_turn:
+                    closed += 1
+                    continue
+                rec['superseded_turn'] = ref_turn
+                rec['superseded_ref'] = cur_ref
+                rec['superseded_reason'] = evidence
+                stats['records_superseded'] = stats.get('records_superseded', 0) + 1
+                closed += 1
+                logger.info(
+                    'Supersede record turn=%d id=%s owner=%s content=%s evidence=%s',
+                    ref_turn, rec.get('id', ''), ow, rec.get('content', ''), evidence,
+                )
+            if closed:
+                stats['retracted_matched'] = stats.get('retracted_matched', 0) + 1
+            else:
+                stats['retracted_unmatched'] = stats.get('retracted_unmatched', 0) + 1
+
+        # world_facts：只动 inferred，card/lorebook/player_correction 一律不动
+        closed_f = 0
+        for fact in facts:
+            if closed_f >= _RETRACTED_FACT_MAX_CLOSE:
+                break
+            if str(fact.get('authority', 'inferred')) != 'inferred':
+                continue
+            if not fact.get('active', True):
+                continue
+            if str(fact.get('origin', '') or '') == 'secret':
+                continue
+            ref_turns = [_ref_turn_number(r) or 0 for r in (fact.get('source_refs') or [])]
+            if ref_turns and max(ref_turns) >= ref_turn:
+                continue
+            f_about = list(fact.get('about') or [])
+            if about and f_about and not (set(about) & set(f_about)):
+                continue
+            if _bigram_overlap(fact.get('content', ''), content) < _RETRACTED_MATCH_THRESHOLD:
+                continue
+            if int(fact.get('superseded_turn', 0) or 0) == ref_turn:
+                closed_f += 1
+                continue
+            fact['superseded_turn'] = ref_turn
+            fact['superseded_ref'] = cur_ref
+            fact['superseded_reason'] = evidence
+            stats['facts_superseded'] = stats.get('facts_superseded', 0) + 1
+            closed_f += 1
+            logger.info(
+                'Supersede world_fact turn=%d id=%s content=%s evidence=%s',
+                ref_turn, fact.get('id', ''), fact.get('content', ''), evidence,
+            )
+
+
 def ingest_turn_extraction(
     session_id: str,
     turn: int,
@@ -1118,6 +1256,10 @@ def ingest_turn_extraction(
         'facts_as_speech_fallback': 0,
         'retracted_raw_count': 0,
         'retracted_truncated_by_limit': 0,
+        'retracted_matched': 0,
+        'retracted_unmatched': 0,
+        'records_superseded': 0,
+        'facts_superseded': 0,
         'records_written': 0,
     }
 
@@ -1190,6 +1332,7 @@ def ingest_turn_extraction(
             stats['retracted_raw_count'] = len(raw_retracted_all)
             if len(raw_retracted_all) > 2:
                 stats['retracted_truncated_by_limit'] = len(raw_retracted_all) - 2
+        raw_retracted = raw_retracted_all if isinstance(raw_retracted_all, list) else []
 
         # 2. 预先收集本轮 told[] 中判定为 speaker_believes=false 的谎言及其 listener
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
@@ -1569,13 +1712,22 @@ def ingest_turn_extraction(
 
         r_store['notices'] = r_store['notices'][-50:]
         stats['records_written'] = max(0, len(records) - records_count_before)
+
+        # D2：按 retracted 关闭旧值（默认关）
+        if is_supersede_enabled() and isinstance(raw_retracted_all, list) and isinstance(raw_retracted, list):
+            _apply_retracted_supersede(
+                records, facts, raw_retracted, turn, turn_id, stats,
+                present_actors=present_actors,
+            )
+
         save_world_facts_store(session_id, f_store)
         save_records_store(session_id, r_store)
 
     logger.info(
         'Memory extraction turn=%d raw_facts=%d raw_told=%d facts_truncated=%d told_truncated=%d '
         'rejected_conflict=%d rejected_offstage=%d corrections_blocked=%d records_written=%d lies=%d '
-        'facts_as_speech=%d facts_as_speech_fallback=%d retracted_raw=%d retracted_truncated=%d',
+        'facts_as_speech=%d facts_as_speech_fallback=%d retracted_raw=%d retracted_truncated=%d '
+        'retracted_matched=%d retracted_unmatched=%d records_superseded=%d facts_superseded=%d',
         turn,
         stats['raw_facts_count'],
         stats['raw_told_count'],
@@ -1590,6 +1742,10 @@ def ingest_turn_extraction(
         stats['facts_as_speech_fallback'],
         stats['retracted_raw_count'],
         stats['retracted_truncated_by_limit'],
+        stats['retracted_matched'],
+        stats['retracted_unmatched'],
+        stats['records_superseded'],
+        stats['facts_superseded'],
     )
     return stats
 
@@ -1614,24 +1770,40 @@ def _cleanup_records_matching(session_id: str, target_turn: int, *, exact_only: 
     """内部共享清理：exact_only=False 时清理 >= target_turn，True 时只清理 == target_turn。"""
     cutoff = int(target_turn or 0)
     if cutoff <= 0:
-        return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+        return {
+            'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0,
+            'notices_added': 0, 'records_supersede_restored': 0, 'facts_supersede_restored': 0,
+        }
 
     r_path = records_path(session_id)
     f_path = world_facts_path(session_id)
     if not r_path.exists() and not f_path.exists():
-        return {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+        return {
+            'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0,
+            'notices_added': 0, 'records_supersede_restored': 0, 'facts_supersede_restored': 0,
+        }
 
     def _is_removed(ref: dict) -> bool:
         t = _ref_turn_number(ref) or 0
         return (t == cutoff) if exact_only else (t >= cutoff)
 
-    summary = {'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0, 'notices_added': 0}
+    summary = {
+        'records_deleted': 0, 'records_detached': 0, 'facts_deleted': 0, 'facts_detached': 0,
+        'notices_added': 0, 'records_supersede_restored': 0, 'facts_supersede_restored': 0,
+    }
 
     with _RECORDS_LOCK:
         if r_path.exists():
             r_store = load_records_store(session_id)
             kept_records: list[dict] = []
             for rec in r_store['items']:
+                # D2 回滚：superseded_turn 落在被清理范围内的恢复三字段
+                sup_turn = int(rec.get('superseded_turn', 0) or 0)
+                if sup_turn and _is_removed({'turn_id': f'turn-{sup_turn:04d}'}):
+                    rec['superseded_turn'] = 0
+                    rec['superseded_ref'] = ''
+                    rec['superseded_reason'] = ''
+                    summary['records_supersede_restored'] += 1
                 refs = list(rec.get('source_refs') or [])
                 if not refs:
                     kept_records.append(rec)
@@ -1673,6 +1845,12 @@ def _cleanup_records_matching(session_id: str, target_turn: int, *, exact_only: 
             f_store = load_world_facts_store(session_id)
             kept_facts: list[dict] = []
             for fact in f_store['items']:
+                sup_turn = int(fact.get('superseded_turn', 0) or 0)
+                if sup_turn and _is_removed({'turn_id': f'turn-{sup_turn:04d}'}):
+                    fact['superseded_turn'] = 0
+                    fact['superseded_ref'] = ''
+                    fact['superseded_reason'] = ''
+                    summary['facts_supersede_restored'] += 1
                 refs = list(fact.get('source_refs') or [])
                 if not refs:
                     kept_facts.append(fact)
@@ -1775,6 +1953,7 @@ def recall_memory_for_turn(
     pc_known_contents = {
         r['content'] for r in records
         if r.get('active', True) and not r.get('flagged_wrong') and is_protagonist_alias(r.get('owner', '')) and r.get('truth') is not False
+        and not int(r.get('superseded_turn', 0) or 0)
     }
 
     trace_items: list[dict] = []
@@ -1783,6 +1962,16 @@ def recall_memory_for_turn(
     # 1. 过滤 records 候选池
     for rec in records:
         owner = canonical_owner(rec.get('owner', ''))
+        if rec.get('active', True) and int(rec.get('superseded_turn', 0) or 0):
+            trace_items.append({
+                'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],
+                'about': rec.get('about', []), 'knowledge_source': rec.get('knowledge_source', ''),
+                'certainty': rec.get('certainty', 0.5), 'block': '【召回记忆】',
+                'score': 0.0, 'score_breakdown': {}, 'reasons': [],
+                'pinned': bool(rec.get('pinned')), 'flagged_wrong': bool(rec.get('flagged_wrong')),
+                'injected': False, 'drop_reason': 'superseded',
+            })
+            continue
         if not rec.get('active', True):
             trace_items.append({
                 'id': rec['id'], 'kind': 'record', 'owner': owner, 'content': rec['content'],
@@ -1820,6 +2009,8 @@ def recall_memory_for_turn(
     fixed_norm = _fr_norm(fixed_layer_text) if fixed_layer_text else ''
     for fact in all_world_facts:
         if not fact.get('active', True):
+            continue
+        if int(fact.get('superseded_turn', 0) or 0):
             continue
         auth = fact.get('authority', 'inferred')
         if auth in {'card', 'lorebook'} and fixed_norm:
