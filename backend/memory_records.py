@@ -1116,6 +1116,8 @@ def ingest_turn_extraction(
         'told_truncated_by_limit': 0,
         'facts_as_speech': 0,
         'facts_as_speech_fallback': 0,
+        'retracted_raw_count': 0,
+        'retracted_truncated_by_limit': 0,
         'records_written': 0,
     }
 
@@ -1181,6 +1183,13 @@ def ingest_turn_extraction(
                 stats['corrections_written'] += 1
 
         max_facts, max_told = get_extract_limits()
+
+        # D1：retracted 只解析与计数（本阶段不改任何记录）；最多 2 条
+        raw_retracted_all = parsed.get('retracted') if isinstance(parsed, dict) else None
+        if isinstance(raw_retracted_all, list):
+            stats['retracted_raw_count'] = len(raw_retracted_all)
+            if len(raw_retracted_all) > 2:
+                stats['retracted_truncated_by_limit'] = len(raw_retracted_all) - 2
 
         # 2. 预先收集本轮 told[] 中判定为 speaker_believes=false 的谎言及其 listener
         raw_told = parsed.get('told') if isinstance(parsed, dict) else None
@@ -1566,7 +1575,7 @@ def ingest_turn_extraction(
     logger.info(
         'Memory extraction turn=%d raw_facts=%d raw_told=%d facts_truncated=%d told_truncated=%d '
         'rejected_conflict=%d rejected_offstage=%d corrections_blocked=%d records_written=%d lies=%d '
-        'facts_as_speech=%d facts_as_speech_fallback=%d',
+        'facts_as_speech=%d facts_as_speech_fallback=%d retracted_raw=%d retracted_truncated=%d',
         turn,
         stats['raw_facts_count'],
         stats['raw_told_count'],
@@ -1579,6 +1588,8 @@ def ingest_turn_extraction(
         stats['lies_modeled'],
         stats['facts_as_speech'],
         stats['facts_as_speech_fallback'],
+        stats['retracted_raw_count'],
+        stats['retracted_truncated_by_limit'],
     )
     return stats
 

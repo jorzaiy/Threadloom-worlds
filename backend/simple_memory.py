@@ -698,7 +698,7 @@ def _recover_base_summary_from_truncated_json(text: str) -> tuple[Optional[dict]
                             key_name = json.loads(key_raw)
                         except Exception:
                             key_name = ''
-                        if key_name in {'facts', 'told', 'corrections'}:
+                        if key_name in {'facts', 'told', 'corrections', 'retracted'}:
                             cut_idx = last_top_comma if last_top_comma != -1 else i
                             cut_key = key_name
                             break
@@ -780,7 +780,8 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
             f"   - facts：仅记录本轮在场所有人都能亲眼看到或亲耳听到的公开客观事实，只记对后续剧情发展、人物关系或线索推进有用的关键事实（最多 {max_facts} 条），每项 {{\"content\": \"事实描述\", \"about\": [\"涉及人/物/地点\"], \"said_by\": \"可选说话者\"}}；若这条其实是某人说出的话（告知、称、自称、自述、否认、叮嘱、透露、表示、坦言等），content 只写所说内容、said_by 填该说话者姓名；客观发生的事件不要填 said_by；只有部分人知道或未公开的事不要写进 facts，应写进 told 或 secrets；无则 []。\n"
             f"   - told：本轮对话中明确发生的信息告知，只记对后续剧情有用的重要告知（最多 {max_told} 条），每项 {{\"speaker\": \"说话者\", \"listener\": \"听者\", \"content\": \"告知内容\", \"speaker_believes\": true/false/\"unknown\"}}；若说话者在撒谎或明知为假则 speaker_believes 填 false；无则 []。\n"
             "   - corrections：玩家本轮明确纠正的设定（如“【设定】玩家纠正：...”），每项 {\"content\": \"纠正内容\", \"about\": [\"涉及实体\"]}；无则 []。\n"
-            "请在输出 JSON 时务必先完整输出原有的 \"summary\" 和 \"state\" 字段，再在顶层最后依次输出 \"facts\"、\"told\"、\"corrections\" 三个数组字段。"
+            "   - retracted：本轮剧情明确证伪的旧说法（最多 2 条），每项 {\"owner\": \"原先相信该说法的人\", \"content\": \"被证伪的旧说法\", \"about\": [\"涉及实体\"], \"evidence\": \"本轮证据，一句话\"}；只有当本轮叙述明确推翻了某人此前相信或听来的说法时才填（例如他亲眼看到与传言相反的事实），只是出现另一种说法不算；无则 []。\n"
+            "请在输出 JSON 时务必先完整输出原有的 \"summary\" 和 \"state\" 字段，再在顶层最后依次输出 \"facts\"、\"told\"、\"corrections\"、\"retracted\" 四个数组字段。"
         )
     if arbiter_result:
         user_prompt += f"\n\n- 【参考输入】本轮裁定结果：\n{json.dumps(arbiter_result, ensure_ascii=False, indent=2)}"
@@ -884,7 +885,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     if is_records_enabled() and not records_dropped:
         try:
             bad_fields = [
-                k for k in ('facts', 'told', 'corrections')
+                k for k in ('facts', 'told', 'corrections', 'retracted')
                 if parsed.get(k) is not None and not isinstance(parsed.get(k), list)
             ]
             if bad_fields:
@@ -896,6 +897,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
                 'facts': parsed.get('facts', []) if isinstance(parsed.get('facts'), list) else [],
                 'told': parsed.get('told', []) if isinstance(parsed.get('told'), list) else [],
                 'corrections': parsed.get('corrections', []) if isinstance(parsed.get('corrections'), list) else [],
+                'retracted': parsed.get('retracted', []) if isinstance(parsed.get('retracted'), list) else [],
             }
         except Exception as exc:
             logger.warning('Failed to extract records payload for turn %d (%s); skipping extra fields', turn, exc)

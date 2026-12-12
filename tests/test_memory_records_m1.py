@@ -1234,3 +1234,65 @@ def test_malformed_extra_fields_do_not_break_turn_summary(tmp_path, monkeypatch)
     loaded = sm.load_turn_summaries(sid)
     assert loaded[0]['status'] == 'ok'
     assert loaded[0]['summary'] == '主角敲门，门开了。'
+
+
+def test_retracted_parsed_and_counted_only(tmp_path, monkeypatch, caplog):
+    """D1：retracted 只解析与计数（最多 2 条），不改任何记录，计数进 INFO 与 trace。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    sid = 'm1_retracted_d1'
+    from runtime_store import load_turn_trace, save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我掏出铜牌'},
+        {'role': 'assistant', 'content': '后屋门缝一开，老掌柜仍坐在柜台后。', 'completion_status': 'complete'},
+    ])
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model', 'max_output_tokens': 4000})
+    reply = json.dumps({
+        'summary': '主角见到老掌柜仍在铺内。',
+        'state': {'time': '子时', 'location': '明德堂后屋', 'onstage': ['老掌柜'], 'goal': '验传闻', 'risks': [], 'items': [], 'secrets': []},
+        'facts': [{'content': '老掌柜仍坐在柜台后', 'about': ['老掌柜']}],
+        'told': [],
+        'corrections': [],
+        'retracted': [
+            {'owner': '陆小环', 'content': '明德堂老掌柜昨夜卷铺盖跑路', 'about': ['老掌柜'], 'evidence': '亲眼见其在铺内'},
+            {'owner': '陆小环', 'content': '铺内连夜搬空', 'about': ['明德堂'], 'evidence': '柜上药未少'},
+            {'owner': '陆小环', 'content': '药柜被撬走', 'about': ['明德堂'], 'evidence': '药柜完好'},
+        ],
+    }, ensure_ascii=False)
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (reply, {'finish_reason': 'stop'}))
+    import hashlib
+    t1 = {
+        'turn': 1,
+        'turn_id': 'turn-0001',
+        'reply_hash': hashlib.sha1('后屋门缝一开，老掌柜仍坐在柜台后。'.encode('utf-8')).hexdigest(),
+        'status': 'pending',
+    }
+    sm.upsert_turn_summary(sid, t1)
+    caplog.set_level('INFO')
+    with caplog.at_level('INFO'):
+        sm._process_turn_summary(sid, t1, None)
+
+    trace = load_turn_trace(sid, 'turn-0001')['runtime']['memory_extraction']
+    assert trace['retracted_raw_count'] == 3
+    assert trace['retracted_truncated_by_limit'] == 1
+    assert any(
+        rec.levelname == 'INFO' and 'retracted_raw=3' in rec.message and 'retracted_truncated=1' in rec.message
+        for rec in caplog.records
+    )
+    # 只解析不生效：没有任何记录因 retracted 被改动
+    assert [r for r in mr.load_records(sid) if '跑路' in r['content']] == []
+    assert [r for r in mr.load_records(sid) if r.get('superseded_turn')] == []
+
+
+def test_truncation_inside_retracted_keeps_summary_and_state():
+    """D1：在 retracted 处截断时（retracted 已进入丢弃键集合），summary/state 仍被抢救。"""
+    truncated = (
+        '{"summary": "主角见到老掌柜。", "state": {"location": "明德堂后屋", "onstage": ["老掌柜"]},'
+        ' "facts": [], "told": [], "corrections": [],'
+        ' "retracted": [{"owner": "陆小环", "content": "老掌柜跑路'
+    )
+    recovered, reason = sm._recover_base_summary_from_truncated_json(truncated)
+    assert recovered is not None
+    assert recovered['summary'] == '主角见到老掌柜。'
+    assert recovered['state']['location'] == '明德堂后屋'
+    assert 'truncated in/after' in reason
