@@ -1535,7 +1535,9 @@ def ingest_turn_extraction(
                         stats['told_written'] += 1
                         continue
 
-                truth_val: bool | str = True if speaker_believes is True else 'unknown'
+                # C2：truth 是世界真值。说话者自己相信不等于是真的，听者一律记 unknown；
+                # 说谎路径（truth=False）与冲突降级路径（false_belief）不受影响。
+                truth_val: bool | str = 'unknown'
                 li_rid = make_record_id(listener, content, 'told', turn, salt=f'told_{idx}')
                 _upsert_record(records, _normalize_record({
                     'id': li_rid,

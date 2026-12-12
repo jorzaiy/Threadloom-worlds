@@ -424,7 +424,50 @@ def test_facts_witnessed_only_for_onstage_and_told_validation(tmp_path, monkeypa
     assert len(told_recs) == 1
     assert told_recs[0]['owner'] == '主角'
     assert told_recs[0]['told_by'] == '林大夫'
-    assert told_recs[0]['truth'] is True
+    assert told_recs[0]['truth'] == 'unknown'
+
+
+def test_told_truth_is_unknown_and_prior_told_does_not_make_lie(tmp_path, monkeypatch):
+    """C2：说话者相信不等于事实；听者记录一律 unknown，且不因「先前听过同一人的相反说法」判谁说谎。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_told_unknown'
+
+    # 第 1 轮：周二声称老掌柜跑路（他自己相信）→ 主角 told/unknown
+    mr.ingest_turn_extraction(
+        sid,
+        1,
+        state={'onstage': ['周二']},
+        parsed={
+            'facts': [],
+            'told': [{'speaker': '周二', 'listener': '主角', 'content': '明德堂老掌柜昨夜卷铺盖跑路',
+                      'about': ['老掌柜'], 'speaker_believes': True}],
+            'corrections': [],
+        },
+        reply_hash='h1',
+        baseline_facts=[],
+    )
+    hero = [r for r in mr.load_records(sid) if r['owner'] == '主角']
+    assert len(hero) == 1
+    assert hero[0]['truth'] == 'unknown'
+
+    # 第 2 轮：周二改口说老掌柜没跑路（他自己也没把握）→ 不得因之前的 told 判他说谎
+    stats = mr.ingest_turn_extraction(
+        sid,
+        2,
+        state={'onstage': ['周二']},
+        parsed={
+            'facts': [],
+            'told': [{'speaker': '周二', 'listener': '主角', 'content': '明德堂老掌柜并未跑路',
+                      'about': ['老掌柜'], 'speaker_believes': 'unknown'}],
+            'corrections': [],
+        },
+        reply_hash='h2',
+        baseline_facts=[],
+    )
+    assert stats['lies_modeled'] == 0
+    records = mr.load_records(sid)
+    assert [r for r in records if r['content'].startswith('我对主角说了假话')] == []
+    assert [r for r in records if r['knowledge_source'] == 'told' and r['truth'] is True] == []
 
 
 def test_facts_said_by_recorded_as_told_not_witnessed(tmp_path, monkeypatch):
