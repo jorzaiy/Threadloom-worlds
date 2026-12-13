@@ -2225,3 +2225,63 @@ def test_h5_candidates_sorted_before_truncation(tmp_path, monkeypatch):
     recs = {r['id']: r for r in mr.load_records(sid)}
     assert len(recs) == 13
     assert all(not r.get('superseded_turn') for r in recs.values())
+
+
+# ---------------------------------------------------------------------------
+# H6-2：已被推翻的记录不再被后续轮重写
+# ---------------------------------------------------------------------------
+
+def _seed_one_told(sid, *, rid='rec_h6_told', content=H5_TOLD_TEXT, told_by='周二', turn=43,
+                   about=('老掌柜', '明德堂')):
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': [{
+        'id': rid, 'owner': '主角', 'about': list(about), 'content': content,
+        'knowledge_source': 'told', 'certainty': 0.7, 'truth': 'unknown', 'told_by': told_by,
+        'source_refs': [{'turn_id': f'turn-{turn:04d}', 'role': 'analysis', 'hash': f'h{turn}'}],
+        'created_turn': turn, 'last_hit_turn': turn, 'importance': 0.65,
+    }]})
+
+
+def test_h6_superseded_record_not_rewritten_by_later_turn(tmp_path, monkeypatch):
+    """H6-2：t45 已 superseded 的记录，t47 同文 retracted 不再改写、不占关闭名额。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_2'
+    _seed_one_told(sid)
+
+    stats45 = _run_retracted(sid, H5_CLAIM, H5_EVIDENCE, ['老掌柜', '明德堂'], turn=45)
+    assert stats45['records_superseded'] == 1
+    assert mr.load_records(sid)[0]['superseded_turn'] == 45
+
+    stats47 = _run_retracted(sid, '街上传闻老掌柜卷铺盖跑路',
+                             '老掌柜当面否认，称铺子只是歇业、门板钉得早', ['老掌柜', '明德堂'], turn=47)
+    rec = mr.load_records(sid)[0]
+    assert rec['superseded_turn'] == 45
+    assert rec['superseded_ref'] == 'turn-0045'
+    assert stats47['records_superseded'] == 0
+    assert any(c.get('id') == 'rec_h6_told' and c.get('drop') == 'already_superseded'
+               for c in stats47['supersede_candidates'])
+
+    # 同轮重跑 t45 保持幂等
+    stats45b = _run_retracted(sid, H5_CLAIM, H5_EVIDENCE, ['老掌柜', '明德堂'], turn=45)
+    assert mr.load_records(sid)[0]['superseded_turn'] == 45
+    assert stats45b['records_superseded'] == 0
+
+    # 回滚 t47 后仍是 t45 的推翻结果
+    mr._cleanup_records_matching(sid, 47, exact_only=True)
+    assert mr.load_records(sid)[0]['superseded_turn'] == 45
+
+
+def test_h6_superseded_world_fact_not_rewritten(tmp_path, monkeypatch):
+    """H6-2：world_fact 侧同样跳过已被推翻的条目。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_2_fact'
+    mr.save_world_facts_store(sid, {'version': 1, 'items': [{
+        'id': 'fact_h6_2', 'content': '明德堂老掌柜昨夜卷铺盖跑路，铺子已关门',
+        'about': ['老掌柜', '明德堂'], 'authority': 'inferred',
+        'source_refs': [{'turn_id': 'turn-0043', 'role': 'assistant', 'hash': 'h43'}],
+    }]})
+    stats45 = _run_retracted(sid, H5_CLAIM, H5_EVIDENCE, ['老掌柜', '明德堂'], turn=45)
+    assert stats45['facts_superseded'] == 1
+    stats47 = _run_retracted(sid, '街上传闻老掌柜卷铺盖跑路',
+                             '老掌柜当面否认，称铺子只是歇业', ['老掌柜', '明德堂'], turn=47)
+    assert mr.load_world_facts(sid)[0]['superseded_turn'] == 45
+    assert stats47['facts_superseded'] == 0

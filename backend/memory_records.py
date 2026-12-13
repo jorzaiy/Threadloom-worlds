@@ -1325,6 +1325,22 @@ def _retracted_collect(
             if canonical_owner(it.get('owner', '')) != owner:
                 continue
             it_about = list(it.get('about') or [])
+        prev_superseded = int(it.get('superseded_turn', 0) or 0)
+        if prev_superseded and prev_superseded != ref_turn:
+            # H6-2：已被推翻过的条目不再被后续轮重写（同轮重跑仍保留幂等）。
+            if trace is not None:
+                _content_text = str(it.get('content', '') or '')
+                trace.append({
+                    'id': tid,
+                    'content': _content_text[:60],
+                    'overlap_content': round(_bigram_overlap(_content_text, content), 3),
+                    'overlap_evidence': (
+                        round(_bigram_overlap(_content_text, evidence), 3) if evidence else None
+                    ),
+                    'about_gate': 'ok',
+                    'drop': 'already_superseded',
+                })
+            continue
         if about and it_about and not (set(about) & set(it_about)):
             # G1：about 无交集时，若候选 content 里出现 retracted.about 的任一实体也算通过
             content_text = str(it.get('content', '') or '')
