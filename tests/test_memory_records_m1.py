@@ -2911,3 +2911,174 @@ def test_o1_summary_model_stored_as_id_string(tmp_path, monkeypatch):
     sm.upsert_turn_summary(sid2, t2)
     sm._process_turn_summary(sid2, t2, None)
     assert sm.load_turn_summaries(sid2)[0]['model'] == 'gemini-3.8-flash-medium'
+
+
+# ---------------------------------------------------------------------------
+# P2：secret 组内同文误信一并标错
+# ---------------------------------------------------------------------------
+P2_GROUP = 'sec_p2aa11bb'
+P2_TEXT = '听信白衣人已在牢中咬舌自尽'
+
+
+def _p2_rec(rid, *, role, owner, content, group_id=P2_GROUP, active=True, **extra):
+    rec = {
+        'id': rid, 'owner': owner, 'about': ['白衣人'], 'content': content,
+        'knowledge_source': 'false_belief', 'certainty': 0.8, 'truth': False,
+        'source_refs': [], 'created_turn': 50, 'last_hit_turn': 50, 'importance': 0.7,
+        'origin': 'secret', 'secret_group_id': group_id, 'secret_role': role,
+        'active': active,
+    }
+    rec.update(extra)
+    return rec
+
+
+def _seed_p2(sid):
+    items = [
+        _p2_rec('rec_p2_hero', role='misbelief', owner='主角', content=P2_TEXT),
+        _p2_rec('rec_p2_keeper', role='misbelief', owner='老掌柜', content=P2_TEXT),
+        _p2_rec('rec_p2_owner', role='owner', owner='络腮胡队正',
+                content='白衣人实际还活着，昨夜已被络腮胡队正秘密转移到偏院看押'),
+        _p2_rec('rec_p2_suspect', role='suspect', owner='主角',
+                content='白衣人实际还活着，昨夜已被络腮胡队正秘密转移到偏院看押'),
+        _p2_rec('rec_p2_other_text', role='misbelief', owner='明德堂伙计',
+                content='听信白衣人已被六扇门提走，不知去向'),
+        _p2_rec('rec_p2_other_group', role='misbelief', owner='老掌柜', content=P2_TEXT,
+                group_id='sec_p2zz99yy'),
+    ]
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+    mr.save_world_facts_store(sid, {'version': 1, 'items': []})
+
+
+def _p2_flags(sid):
+    return {r['id']: bool(r.get('flagged_wrong')) for r in mr.load_records(sid)}
+
+
+def test_p2_flag_sibling_misbelief_with_same_content(tmp_path, monkeypatch):
+    """P2-a：同组同文两条 misbelief 一并标错；owner/suspect 不变；两条均不注入。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_a'
+    _seed_p2(sid)
+
+    res = mr.set_record_flag(sid, 'rec_p2_hero', flagged_wrong=True)
+    assert res is not None
+    assert sorted(res['affected_ids']) == ['rec_p2_hero', 'rec_p2_keeper']
+    assert len(res['affected_ids']) == len(set(res['affected_ids']))
+
+    flags = _p2_flags(sid)
+    assert flags['rec_p2_hero'] is True
+    assert flags['rec_p2_keeper'] is True
+    assert flags['rec_p2_owner'] is False
+    assert flags['rec_p2_suspect'] is False
+    assert flags['rec_p2_other_text'] is False
+    assert flags['rec_p2_other_group'] is False
+
+    recall = mr.recall_memory_for_turn(
+        sid, query='白衣人 咬舌自尽 老掌柜', state={'onstage': ['主角', '老掌柜']},
+        current_turn=51, baseline_facts=[],
+    )
+    trace = {it['id']: it for it in recall['injection_trace']}
+    for rid in ('rec_p2_hero', 'rec_p2_keeper'):
+        assert trace[rid]['drop_reason'] == 'flagged_wrong'
+        assert trace[rid]['injected'] is False
+
+
+def test_p2_flag_skips_other_text_in_same_group(tmp_path, monkeypatch):
+    """P2-b：同组不同文的 misbelief 不受影响。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_b'
+    _seed_p2(sid)
+    res = mr.set_record_flag(sid, 'rec_p2_hero', flagged_wrong=True)
+    assert 'rec_p2_other_text' not in res['affected_ids']
+    assert _p2_flags(sid)['rec_p2_other_text'] is False
+
+
+def test_p2_flag_skips_same_text_in_other_group(tmp_path, monkeypatch):
+    """P2-c：不同组同文的 misbelief 不受影响。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_c'
+    _seed_p2(sid)
+    res = mr.set_record_flag(sid, 'rec_p2_hero', flagged_wrong=True)
+    assert 'rec_p2_other_group' not in res['affected_ids']
+    assert _p2_flags(sid)['rec_p2_other_group'] is False
+
+
+def test_p2_unflag_restores_both_siblings(tmp_path, monkeypatch):
+    """P2-d：撤销标错 → 两条同时恢复，affected_ids 同 a。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_d'
+    _seed_p2(sid)
+
+    res_on = mr.set_record_flag(sid, 'rec_p2_hero', flagged_wrong=True)
+    assert sorted(res_on['affected_ids']) == ['rec_p2_hero', 'rec_p2_keeper']
+    assert _p2_flags(sid)['rec_p2_keeper'] is True
+
+    res_off = mr.set_record_flag(sid, 'rec_p2_hero', flagged_wrong=False)
+    assert sorted(res_off['affected_ids']) == ['rec_p2_hero', 'rec_p2_keeper']
+    flags = _p2_flags(sid)
+    assert flags['rec_p2_hero'] is False
+    assert flags['rec_p2_keeper'] is False
+
+
+def test_p2_flag_survives_secret_resync(tmp_path, monkeypatch):
+    """P2-e：标错后 secrets 同槽替换一次 → 新版本 flagged_wrong 仍为 True（S2-fix 随迁）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_e'
+    mr.sync_state_secrets_to_records(
+        sid, [_s1_secret(S1_OLD, knowers=['老掌柜'], misbelief={'老掌柜': '周二的跑路传言是真的'})],
+        turn=45, reply_hash='h45',
+    )
+    before_recs = mr.load_records(sid)
+    belief = next(r for r in before_recs if r.get('secret_role') == 'misbelief')
+    res = mr.set_record_flag(sid, belief['id'], flagged_wrong=True)
+    affected = set(res['affected_ids'])
+    assert affected
+    # 其它角色的同文误信一并被标（P2 连带）
+    for r in before_recs:
+        if r.get('secret_role') == 'misbelief' and r.get('content') == belief['content']:
+            assert r['id'] in affected
+    assert next(x for x in mr.load_records(sid) if x['id'] == belief['id'])['flagged_wrong'] is True
+
+    # 秘密措辞微调：同槽替换（misbelief 文本保持不变，故 id 相同，走"已存在"更新路径）
+    stats: dict = {}
+    mr._sync_secrets_items(
+        sid, [_s1_secret(S1_V2, knowers=['老掌柜'], misbelief={'老掌柜': '周二的跑路传言是真的'})],
+        turn=46, reply_hash='h46', deactivate_missing=True, stats=stats,
+    )
+    after = mr.load_records(sid)
+    active_misbeliefs = [r for r in after if r.get('secret_role') == 'misbelief' and r.get('active') is True]
+    assert active_misbeliefs
+    # 同组重建（若发生）后，误信记录仍带 flagged_wrong（S2-fix 随迁 / 原有 flag 不被清）
+    for r in active_misbeliefs:
+        assert r['flagged_wrong'] is True
+        assert r['id'] in affected
+
+
+def test_p2_flag_non_secret_record_unchanged(tmp_path, monkeypatch):
+    """P2-f：标错非 secret 的 witnessed / told 记录，affected_ids 与改前一致（回归）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_p2_f'
+    _seed_h4_fanout(sid)
+    res = mr.set_record_flag(sid, 'rec_h4_0', flagged_wrong=True)
+    assert set(res['affected_ids']) == {'rec_h4_0', 'rec_h4_1', 'rec_h4_2', 'fact_h4_1'}
+    assert len(res['affected_ids']) == 4
+
+    # 无 source_refs 的普通 witnessed / told 记录：不扇出，affected_ids 只有自己
+    items = list(mr.load_records(sid))
+    items.append({
+        'id': 'rec_p2_plain_wit', 'owner': '主角', 'about': ['后角门'],
+        'content': '陆小环看见老掌柜亲自开门', 'knowledge_source': 'witnessed',
+        'certainty': 0.95, 'truth': True, 'source_refs': [], 'created_turn': 53,
+        'last_hit_turn': 53, 'importance': 0.7,
+    })
+    items.append({
+        'id': 'rec_p2_plain_told', 'owner': '主角', 'about': ['后角门'],
+        'content': '周二说明德堂关门了', 'knowledge_source': 'told',
+        'certainty': 0.7, 'truth': 'unknown', 'told_by': '周二', 'source_refs': [],
+        'created_turn': 53, 'last_hit_turn': 53, 'importance': 0.65,
+    })
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+
+    res_wit = mr.set_record_flag(sid, 'rec_p2_plain_wit', flagged_wrong=True)
+    assert res_wit['affected_ids'] == ['rec_p2_plain_wit']
+    res_told = mr.set_record_flag(sid, 'rec_p2_plain_told', flagged_wrong=True)
+    assert res_told['affected_ids'] == ['rec_p2_plain_told']

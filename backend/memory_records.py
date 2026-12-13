@@ -2945,6 +2945,27 @@ def set_record_flag(
                 fact['flagged_wrong'] = bool(flagged_wrong)
                 affected_ids.append(fact['id'])
 
+        # P2：secret 组内同文误信一并标错（同 secret_group_id + secret_role=='misbelief' + content 完全相同）。
+        # 只扩到记录，不扩到 owner/knower/suspect，不扩到 world_facts，不扩到同组不同文的 misbelief。
+        if (target.get('origin') == 'secret'
+                and target.get('secret_role') == 'misbelief'
+                and str(target.get('secret_group_id', '') or '')):
+            group_id = target['secret_group_id']
+            for rec in r_store['items']:
+                if rec['id'] == rid:
+                    continue
+                if rec.get('origin') != 'secret':
+                    continue
+                if rec.get('secret_role') != 'misbelief':
+                    continue
+                if str(rec.get('secret_group_id', '') or '') != group_id:
+                    continue
+                if rec.get('content') != target.get('content'):
+                    continue
+                rec['flagged_wrong'] = bool(flagged_wrong)
+                if rec['id'] not in affected_ids:
+                    affected_ids.append(rec['id'])
+
         created_fact = None
         notice = None
         if flagged_wrong and corr_text:
