@@ -2285,3 +2285,157 @@ def test_h6_superseded_world_fact_not_rewritten(tmp_path, monkeypatch):
                              '老掌柜当面否认，称铺子只是歇业', ['老掌柜', '明德堂'], turn=47)
     assert mr.load_world_facts(sid)[0]['superseded_turn'] == 45
     assert stats47['facts_superseded'] == 0
+
+
+# ---------------------------------------------------------------------------
+# H6-1：retracted owner 是散布者时，转查在场听者的 told 记录
+# ---------------------------------------------------------------------------
+
+H61_TEXT = '明德堂老掌柜昨夜卷铺盖跑路，铺子早已关门，门板都钉上了'
+H61_RETRACTED = '明德堂老掌柜昨夜卷铺盖跑路、铺子已关门钉板'
+H61_EVIDENCE = '陆小环亲眼看见老掌柜好端端在铺内开门，铺内灯亮、物件摆放整齐，不似跑路。'
+H61_ABOUT = ['老掌柜', '明德堂']
+
+
+def _h61_rec(rid, owner, *, told_by='', content=H61_TEXT, turn=43, source='told'):
+    rec = {
+        'id': rid, 'owner': owner, 'about': list(H61_ABOUT), 'content': content,
+        'knowledge_source': source, 'certainty': 0.7, 'truth': 'unknown',
+        'source_refs': [{'turn_id': f'turn-{turn:04d}', 'role': 'analysis', 'hash': f'h{turn}{rid}'}],
+        'created_turn': turn, 'last_hit_turn': turn, 'importance': 0.65,
+    }
+    if told_by:
+        rec['told_by'] = told_by
+    return rec
+
+
+def _seed_h61(sid, items):
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+
+
+def _run_retracted_present(sid, turn, present, owner='周二'):
+    records = mr.load_records(sid)
+    stats: dict = {}
+    mr._apply_retracted_supersede(
+        records, mr.load_world_facts(sid),
+        [{'owner': owner, 'content': H61_RETRACTED, 'about': list(H61_ABOUT), 'evidence': H61_EVIDENCE}],
+        turn, f'turn-{turn:04d}', stats, present_actors=present,
+    )
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': records})
+    return stats
+
+
+def test_h6_speaker_fallback_closes_listener_told(tmp_path, monkeypatch):
+    """H6-1-a：owner=周二（散布者），主角的 told 记录关闭，trace 带 via=speaker_fallback。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1a'
+    _seed_h61(sid, [_h61_rec('rec_listener', '主角', told_by='周二')])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    rec = mr.load_records(sid)[0]
+    assert rec['superseded_turn'] == 45
+    assert rec['superseded_ref'] == 'turn-0045'
+    assert rec['superseded_reason'] == H61_EVIDENCE
+    assert stats['retracted_speaker_fallback'] == 1
+    assert stats['retracted_matched'] == 1
+    assert 'retracted_unmatched' not in stats
+    cands = [c for c in stats['supersede_candidates']
+             if c.get('id') == 'rec_listener' and c.get('via') == 'speaker_fallback']
+    assert cands and cands[0]['closed'] is True and cands[0]['owner'] == '主角'
+
+
+def test_h6_speaker_fallback_skips_absent_listener(tmp_path, monkeypatch):
+    """H6-1-b：不在场的听者（馄饨摊摊主）的记录不关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1b'
+    _seed_h61(sid, [
+        _h61_rec('rec_present', '主角', told_by='周二'),
+        _h61_rec('rec_absent', '馄饨摊摊主', told_by='周二'),
+    ])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    assert recs['rec_absent']['superseded_turn'] == 0
+    assert stats['retracted_speaker_fallback'] == 1
+
+
+def test_h6_speaker_fallback_skipped_when_speaker_own_record_closed(tmp_path, monkeypatch):
+    """H6-1-c：周二自己名下匹配记录被关 → 不走兜底，听者记录不动。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1c'
+    _seed_h61(sid, [
+        _h61_rec('rec_speaker', '周二', told_by='馄饨摊摊主（瘦老头）'),
+        _h61_rec('rec_listener', '主角', told_by='周二'),
+    ])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    assert recs['rec_speaker']['superseded_turn'] == 45
+    assert recs['rec_listener']['superseded_turn'] == 0
+    assert stats.get('retracted_speaker_fallback', 0) == 0
+
+
+def test_h6_speaker_fallback_ignores_other_rumor_monger(tmp_path, monkeypatch):
+    """H6-1-d：told_by 是别人（青布短打行脚人）的同文记录不关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1d'
+    _seed_h61(sid, [
+        _h61_rec('rec_other_teller', '主角', told_by='青布短打行脚人'),
+        _h61_rec('rec_listener', '主角', told_by='周二'),
+    ])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    recs = {r['id']: r for r in mr.load_records(sid)}
+    assert recs['rec_other_teller']['superseded_turn'] == 0
+    assert recs['rec_listener']['superseded_turn'] == 45
+    assert stats['retracted_speaker_fallback'] == 1
+
+
+def test_h6_speaker_fallback_respects_polarity(tmp_path, monkeypatch):
+    """H6-1-e：含否认的听者记录 drop=polarity，不关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1e'
+    _seed_h61(sid, [
+        _h61_rec('rec_denial', '主角', told_by='周二', content='老掌柜没有跑路'),
+    ])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    assert mr.load_records(sid)[0]['superseded_turn'] == 0
+    assert stats.get('retracted_speaker_fallback', 0) == 0
+    assert any(c.get('id') == 'rec_denial' and c.get('drop') == 'polarity'
+               for c in stats['supersede_candidates'])
+
+
+def test_h6_speaker_fallback_requires_present_actors(tmp_path, monkeypatch):
+    """H6-1-f：present_actors=None 时不兜底。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1f'
+    _seed_h61(sid, [_h61_rec('rec_listener', '主角', told_by='周二')])
+    stats = _run_retracted_present(sid, 45, None)
+    assert mr.load_records(sid)[0]['superseded_turn'] == 0
+    assert stats.get('retracted_speaker_fallback', 0) == 0
+
+
+def test_h6_speaker_fallback_direction(tmp_path, monkeypatch):
+    """H6-1-g：told_by「闲汉周二」配 owner「周二」→ 关；反向不关。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1g1'
+    _seed_h61(sid, [_h61_rec('rec_listener', '主角', told_by='闲汉周二')])
+    stats = _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    assert mr.load_records(sid)[0]['superseded_turn'] == 45
+    assert stats['retracted_speaker_fallback'] == 1
+
+    sid2 = 'm1_h6_1g2'
+    _seed_h61(sid2, [_h61_rec('rec_listener', '主角', told_by='周二')])
+    stats2 = _run_retracted_present(sid2, 45, ['主角', '老掌柜'], owner='闲汉周二')
+    assert mr.load_records(sid2)[0]['superseded_turn'] == 0
+    assert stats2.get('retracted_speaker_fallback', 0) == 0
+
+
+def test_h6_speaker_fallback_rollback(tmp_path, monkeypatch):
+    """H6-1-h：回滚 t45 → 兜底关闭的听者记录三字段恢复。"""
+    _patch_env(monkeypatch, tmp_path, supersede_enabled=True)
+    sid = 'm1_h6_1h'
+    _seed_h61(sid, [_h61_rec('rec_listener', '主角', told_by='周二')])
+    _run_retracted_present(sid, 45, ['主角', '老掌柜'])
+    assert mr.load_records(sid)[0]['superseded_turn'] == 45
+    mr._cleanup_records_matching(sid, 45, exact_only=True)
+    rec = mr.load_records(sid)[0]
+    assert rec['superseded_turn'] == 0
+    assert rec['superseded_ref'] == ''
+    assert rec['superseded_reason'] == ''

@@ -1294,8 +1294,12 @@ def _retracted_collect(
     ref_turn: int,
     fact_mode: bool = False,
     trace: list[dict] | None = None,
+    told_by: str | None = None,
 ) -> list[tuple[float, int, dict]]:
-    """收集所有过关候选，按重叠度降序（同分按 created_turn 升序）返回。"""
+    """收集所有过关候选，按重叠度降序（同分按 created_turn 升序）返回。
+
+    H6-1：told_by 不为 None 时额外要求 knowledge_source=='told' 且 told_by 能匹配该名字。
+    """
     retracted_polar = _retracted_has_polarity(content)
     passed: list[tuple[float, int, dict]] = []
     for it in items:
@@ -1324,6 +1328,12 @@ def _retracted_collect(
                 continue
             if canonical_owner(it.get('owner', '')) != owner:
                 continue
+            if told_by is not None:
+                # H6-1：只认 told 记录，且 told_by 与散布者名字对得上（方向同 H3）
+                if str(it.get('knowledge_source', '') or '') != 'told':
+                    continue
+                if not _present_actor_candidates(told_by, [str(it.get('told_by', '') or '')]):
+                    continue
             it_about = list(it.get('about') or [])
         prev_superseded = int(it.get('superseded_turn', 0) or 0)
         if prev_superseded and prev_superseded != ref_turn:
@@ -1396,6 +1406,66 @@ def _ref_turn_from_turn_id(turn_id: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _close_retracted_candidates(
+    records: list[dict],
+    *,
+    passed: list[tuple[float, int, dict]],
+    ref_turn: int,
+    cur_ref: str,
+    evidence: str,
+    stats: dict,
+    owner_label: str,
+) -> tuple[int, set[str]]:
+    """按现有写法关闭候选，返回 (closed 条数, closed ids)。"""
+    closed = 0
+    closed_ids: set[str] = set()
+    for ov, _created, rec in passed:
+        if closed >= _RETRACTED_RECORD_MAX_CLOSE:
+            break
+        if int(rec.get('superseded_turn', 0) or 0) == ref_turn:
+            closed += 1
+            closed_ids.add(str(rec.get('id', '')))
+            continue
+        rec['superseded_turn'] = ref_turn
+        rec['superseded_ref'] = cur_ref
+        rec['superseded_reason'] = evidence
+        stats['records_superseded'] = stats.get('records_superseded', 0) + 1
+        closed += 1
+        closed_ids.add(str(rec.get('id', '')))
+        logger.info(
+            'Supersede record turn=%d id=%s owner=%s overlap=%.2f content=%s evidence=%s',
+            ref_turn, rec.get('id', ''), owner_label, ov, rec.get('content', ''), evidence,
+        )
+    return closed, closed_ids
+
+
+def _speaker_fallback_listeners(
+    records: list[dict],
+    *,
+    owner: str,
+    present_actors: list[str],
+) -> list[str]:
+    """H6-1：retracted owner 是散布者时，找出在场听者（这些听者名下有匹配 told_by 的 told 记录）。"""
+    present = ['主角'] + [a for a in (present_actors or []) if a != '主角']
+    listeners: list[str] = []
+    for rec in records:
+        if str(rec.get('knowledge_source', '') or '') != 'told':
+            continue
+        told_by = str(rec.get('told_by', '') or '').strip()
+        if not told_by:
+            continue
+        if not _present_actor_candidates(owner, [told_by]):
+            continue
+        rec_owner = canonical_owner(rec.get('owner', '') or '')
+        if not rec_owner or rec_owner == owner:
+            continue
+        if not _present_actor_candidates(rec_owner, present):
+            continue
+        if rec_owner not in listeners:
+            listeners.append(rec_owner)
+    return listeners
+
+
 def _apply_retracted_supersede(
     records: list[dict],
     facts: list[dict],
@@ -1438,40 +1508,69 @@ def _apply_retracted_supersede(
         else:
             owners = [owner]
 
+        matched_here = 0
+        group_closed = 0
         for ow in owners:
             trace: list[dict] = []
             passed = _retracted_collect(
                 records, owner=ow, content=content, about=about, evidence=evidence,
                 ref_turn=ref_turn, fact_mode=False, trace=trace,
             )
-            closed = 0
-            closed_ids: set[str] = set()
-            for ov, _created, rec in passed:
-                if closed >= _RETRACTED_RECORD_MAX_CLOSE:
-                    break
-                if int(rec.get('superseded_turn', 0) or 0) == ref_turn:
-                    closed += 1
-                    closed_ids.add(str(rec.get('id', '')))
-                    continue
-                rec['superseded_turn'] = ref_turn
-                rec['superseded_ref'] = cur_ref
-                rec['superseded_reason'] = evidence
-                stats['records_superseded'] = stats.get('records_superseded', 0) + 1
-                closed += 1
-                closed_ids.add(str(rec.get('id', '')))
-                logger.info(
-                    'Supersede record turn=%d id=%s owner=%s overlap=%.2f content=%s evidence=%s',
-                    ref_turn, rec.get('id', ''), ow, ov, rec.get('content', ''), evidence,
-                )
+            closed, closed_ids = _close_retracted_candidates(
+                records, passed=passed, ref_turn=ref_turn, cur_ref=cur_ref,
+                evidence=evidence, stats=stats, owner_label=ow,
+            )
+            group_closed += closed
             for cand in _rank_supersede_candidates([{
                 'kind': 'record', 'owner': ow, 'retracted_content': content, 'evidence': evidence,
                 'closed': str(c.get('id', '')) in closed_ids, **c,
             } for c in trace]):
                 _push_supersede_candidate(stats, cand)
             if closed:
-                stats['retracted_matched'] = stats.get('retracted_matched', 0) + 1
-            else:
-                stats['retracted_unmatched'] = stats.get('retracted_unmatched', 0) + 1
+                matched_here += 1
+
+        # H6-1：owner 是散布者（名下没有这条消息）时，转查在场听者的 told 记录
+        if (
+            owner
+            and not is_protagonist_alias(owner)
+            and group_closed == 0
+            and present_actors is not None
+        ):
+            fallback_closed = 0
+            for listener in _speaker_fallback_listeners(
+                records, owner=owner, present_actors=present_actors,
+            ):
+                trace = []
+                passed = _retracted_collect(
+                    records, owner=listener, content=content, about=about, evidence=evidence,
+                    ref_turn=ref_turn, fact_mode=False, trace=trace, told_by=owner,
+                )
+                closed, closed_ids = _close_retracted_candidates(
+                    records, passed=passed, ref_turn=ref_turn, cur_ref=cur_ref,
+                    evidence=evidence, stats=stats, owner_label=listener,
+                )
+                fallback_closed += closed
+                if closed:
+                    logger.info(
+                        'Supersede speaker fallback turn=%d retracted_owner=%s listened_by=%s closed=%d',
+                        ref_turn, owner, listener, closed,
+                    )
+                for cand in _rank_supersede_candidates([{
+                    'kind': 'record', 'owner': listener, 'via': 'speaker_fallback',
+                    'retracted_content': content, 'evidence': evidence,
+                    'closed': str(c.get('id', '')) in closed_ids, **c,
+                } for c in trace]):
+                    _push_supersede_candidate(stats, cand)
+            if fallback_closed:
+                stats['retracted_speaker_fallback'] = (
+                    stats.get('retracted_speaker_fallback', 0) + fallback_closed
+                )
+                matched_here += 1
+
+        if matched_here:
+            stats['retracted_matched'] = stats.get('retracted_matched', 0) + matched_here
+        else:
+            stats['retracted_unmatched'] = stats.get('retracted_unmatched', 0) + 1
 
         # world_facts：只动 inferred，card/lorebook/player_correction 一律不动
         ftrace: list[dict] = []
