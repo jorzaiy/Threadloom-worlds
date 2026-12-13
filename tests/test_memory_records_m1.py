@@ -2439,3 +2439,158 @@ def test_h6_speaker_fallback_rollback(tmp_path, monkeypatch):
     assert rec['superseded_turn'] == 0
     assert rec['superseded_ref'] == ''
     assert rec['superseded_reason'] == ''
+
+
+# ---------------------------------------------------------------------------
+# S1：secret 组措辞微调时延续 group_id
+# ---------------------------------------------------------------------------
+
+S1_OLD = '陆小环已悄悄拉开后门栓，自明德堂后院翻墙而出，逃至背巷'
+S1_NEW = '陆小环已悄悄拉开后门栓，自明德堂后院翻墙而出，逃至背巷，现到长乐坊街口'
+
+
+def _s1_secret(content, owner='陆小环', **kw):
+    return {'content': content, 'owner': owner, 'knowers': kw.get('knowers', []),
+            'misbelief': kw.get('misbelief', {}), 'suspects': kw.get('suspects', {})}
+
+
+def _s1_groups(sid):
+    return {r['id']: r for r in mr.load_records(sid) if r.get('origin') == 'secret'}
+
+
+def test_s1_group_id_continued_on_wording_tweak(tmp_path, monkeypatch):
+    """S1-a：措辞微调（高 overlap）→ 同 group_id，新记录 active、旧记录 inactive。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_a'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD, knowers=['老掌柜'])], turn=45, reply_hash='h45')
+    before = _s1_groups(sid)
+    gid_before = {r['secret_group_id'] for r in before.values()}
+    assert len(gid_before) == 1
+
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(S1_NEW, knowers=['老掌柜'])], turn=46, reply_hash='h46',
+                           deactivate_missing=True, stats=stats)
+    after = _s1_groups(sid)
+    owners_new = [r for r in after.values() if r['content'] == S1_NEW and r['secret_role'] == 'owner']
+    owners_old = [r for r in after.values() if r['content'] == S1_OLD and r['secret_role'] == 'owner']
+    assert len(owners_new) == 1 and len(owners_old) == 1
+    assert owners_new[0]['secret_group_id'] == gid_before.pop()
+    assert owners_new[0]['secret_group_id'] == owners_old[0]['secret_group_id']
+    assert owners_new[0]['active'] is True
+    assert owners_old[0]['active'] is False
+    assert stats['secret_group_continued'] == 1
+    # 同一 group_id 的 knower 也跟着延续
+    kn_new = [r for r in after.values() if r['content'] == S1_NEW and r['secret_role'] == 'knower']
+    assert kn_new and kn_new[0]['secret_group_id'] == owners_new[0]['secret_group_id']
+
+
+def test_s1_group_id_not_continued_on_low_overlap(tmp_path, monkeypatch):
+    """S1-b：overlap 0.42（v8 t44→t45 原文）→ 不继承，照旧生成新组。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_b'
+    old = '陆小环到明德堂后角门敲了三下，又重叩两下，门内无脚步声、无应答'
+    new = '陆小环在明德堂后角门再叩两下，门内无人应答，推门时门板被里头横闩顶死不动'
+    assert 0.4 <= mr._bigram_overlap(old, new) < mr._SECRET_GROUP_CONTINUITY_MIN
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(old)], turn=44, reply_hash='h44')
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(new)], turn=45, reply_hash='h45',
+                           deactivate_missing=True, stats=stats)
+    gids = {r['secret_group_id'] for r in _s1_groups(sid).values()}
+    assert len(gids) == 2
+    assert 'secret_group_continued' not in stats
+
+
+def test_s1_one_to_one_greedy(tmp_path, monkeypatch):
+    """S1-c：同轮一个旧组、两个高 overlap 新 content → 只有最高者继承。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_c'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    gid = next(iter(_s1_groups(sid))) and _s1_groups(sid)[next(iter(_s1_groups(sid)))]['secret_group_id']
+    best = S1_NEW
+    second = '陆小环已悄悄拉开后门栓，自明德堂后院翻墙而出，逃至街口'
+    ov_best = mr._bigram_overlap(S1_OLD, best)
+    ov_second = mr._bigram_overlap(S1_OLD, second)
+    assert ov_best > ov_second >= mr._SECRET_GROUP_CONTINUITY_MIN
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(second), _s1_secret(best)], turn=46, reply_hash='h46',
+                           deactivate_missing=True, stats=stats)
+    owners = {r['content']: r for r in _s1_groups(sid).values() if r['secret_role'] == 'owner'}
+    assert owners[best]['secret_group_id'] == gid
+    assert owners[second]['secret_group_id'] != gid
+    assert stats['secret_group_continued'] == 1
+
+
+def test_s1_no_continuation_across_owners(tmp_path, monkeypatch):
+    """S1-d：owner 不同、文本相近 → 不继承。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_d'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD, owner='老掌柜')], turn=45, reply_hash='h45')
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(S1_NEW, owner='陆小环')], turn=46, reply_hash='h46',
+                           deactivate_missing=True, stats=stats)
+    gids = {r['secret_group_id'] for r in _s1_groups(sid).values()}
+    assert len(gids) == 2
+    assert 'secret_group_continued' not in stats
+
+
+def test_s1_no_continuation_when_group_hit_exactly(tmp_path, monkeypatch):
+    """S1-e：旧组本轮仍被精确命中时，相近的新 content 不继承该组。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_e'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    gid = _s1_groups(sid)[next(iter(_s1_groups(sid)))]['secret_group_id']
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(S1_OLD), _s1_secret(S1_NEW)], turn=46, reply_hash='h46',
+                           deactivate_missing=True, stats=stats)
+    owners = {r['content']: r for r in _s1_groups(sid).values() if r['secret_role'] == 'owner'}
+    assert owners[S1_OLD]['secret_group_id'] == gid
+    assert owners[S1_NEW]['secret_group_id'] != gid
+    assert 'secret_group_continued' not in stats
+
+
+def test_s1_rollback_restores_previous_wording(tmp_path, monkeypatch):
+    """S1-f：继承组号后按上一轮 state 重同步 → 旧记录恢复 active，group_id 不变。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s1_f'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    gid = _s1_groups(sid)[next(iter(_s1_groups(sid)))]['secret_group_id']
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_NEW)], turn=46, reply_hash='h46')
+    assert {r['secret_group_id'] for r in _s1_groups(sid).values()} == {gid}
+
+    # 回滚：按 t45 的 state 重同步
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    recs = _s1_groups(sid)
+    old = [r for r in recs.values() if r['content'] == S1_OLD]
+    new = [r for r in recs.values() if r['content'] == S1_NEW]
+    assert all(r['secret_group_id'] == gid for r in old + new)
+    assert all(r['active'] is True for r in old)
+    assert all(r['active'] is False for r in new)
+
+
+def test_s1_records_disabled_writes_nothing(tmp_path, monkeypatch):
+    """S1-g：records_enabled 关 → 整条摘要流水线不写 records.json / world_facts.json。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=False)
+    sid = 'm1_s1_g'
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我翻墙出去'},
+        {'role': 'assistant', 'content': '你落在背巷里。', 'completion_status': 'complete'},
+    ])
+    sm.upsert_turn_summary(sid, {
+        'turn': 1, 'turn_id': 'turn-0001',
+        'reply_hash': sm._current_reply_hash(sid, 1), 'status': 'pending',
+    })
+    monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        json.dumps({
+            'summary': '主角翻墙落在背巷。',
+            'state': {'time': '夜', 'location': '背巷', 'onstage': [], 'goal': '', 'risks': [],
+                      'items': [], 'secrets': [_s1_secret(S1_OLD)]},
+            'facts': [],
+        }, ensure_ascii=False),
+        {},
+    ))
+    t_rec = sm._find_turn_record(sid, 1)
+    sm._process_turn_summary(sid, t_rec, None)
+    assert not mr.records_path(sid).exists()
+    assert not mr.world_facts_path(sid).exists()

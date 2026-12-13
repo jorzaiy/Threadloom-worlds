@@ -736,6 +736,88 @@ def find_higher_authority_conflict(
 # state.secrets 一次性迁移 & 只读视图渲染
 # ---------------------------------------------------------------------------
 
+# S1：secret 组号延续阈值（只在 deactivate_missing=True 的同步里用）
+_SECRET_GROUP_CONTINUITY_MIN = 0.5
+_SECRET_GROUP_LOG_CHARS = 30
+
+
+def _secret_group_active_candidates(records: list[dict]) -> dict[str, str]:
+    """本次同步前 active 的 secret owner/knower 组：group_id -> content。"""
+    out: dict[str, str] = {}
+    for r in records:
+        if r.get('origin') != 'secret':
+            continue
+        if r.get('secret_role') not in {'owner', 'knower'}:
+            continue
+        gid = str(r.get('secret_group_id', '') or '')
+        content = str(r.get('content', '') or '')
+        if not gid or not content:
+            continue
+        if not r.get('active', True):
+            continue
+        out.setdefault(gid, content)
+    return out
+
+
+def _secret_group_owner(records: list[dict], group_id: str) -> str:
+    for r in records:
+        if r.get('origin') == 'secret' and r.get('secret_group_id') == group_id \
+                and r.get('secret_role') == 'owner':
+            return canonical_owner(r.get('owner', '') or '')
+    for r in records:
+        if r.get('origin') == 'secret' and r.get('secret_group_id') == group_id \
+                and r.get('secret_role') == 'knower':
+            return canonical_owner(r.get('owner', '') or '')
+    return ''
+
+
+def _match_secret_group_continuity(
+    records: list[dict],
+    pending: list[dict],
+    *,
+    already_used: set[str],
+    stats: dict | None = None,
+) -> dict[int, str]:
+    """S1：为新 content 贪心配对可延续的旧组（一对一，按 overlap 降序）。
+
+    pending: [{'owner', 'content', 'exact'}]；返回 {pending 下标: group_id}。
+    """
+    old_groups = _secret_group_active_candidates(records)
+    # 本轮被精确命中的组不参与延续
+    hit_groups = {
+        str(p.get('exact') or '') for p in pending if p.get('exact')
+    }
+    free = [g for g in old_groups if g not in hit_groups and g not in already_used]
+    pairs: list[tuple[float, int, str]] = []
+    for idx, item in enumerate(pending):
+        if item.get('exact'):
+            continue
+        new_owner = canonical_owner(str(item.get('owner', '') or ''))
+        new_content = str(item.get('content', '') or '')
+        for gid in free:
+            if canonical_owner(_secret_group_owner(records, gid)) != new_owner:
+                continue
+            ov = _bigram_overlap(old_groups[gid], new_content)
+            if ov >= _SECRET_GROUP_CONTINUITY_MIN:
+                pairs.append((ov, idx, gid))
+    pairs.sort(key=lambda x: (-x[0], x[1], x[2]))
+    out: dict[int, str] = {}
+    taken_groups: set[str] = set()
+    for ov, idx, gid in pairs:
+        if idx in out or gid in taken_groups:
+            continue
+        out[idx] = gid
+        taken_groups.add(gid)
+        logger.info(
+            'Secret group continued group=%s overlap=%.2f old=%s new=%s',
+            gid, ov, old_groups[gid][:_SECRET_GROUP_LOG_CHARS],
+            str(pending[idx].get('content', ''))[:_SECRET_GROUP_LOG_CHARS],
+        )
+        if stats is not None:
+            stats['secret_group_continued'] = stats.get('secret_group_continued', 0) + 1
+    return out
+
+
 def make_secret_record_id(owner: str, content: str, group_id: str, role: str) -> str:
     return 'rec_' + _short_hash(f'{owner}|{content}|{group_id}|{role}')
 
@@ -763,6 +845,7 @@ def _sync_secrets_items(
     reply_hash: str = '',
     mark_migrated: bool = False,
     deactivate_missing: bool = False,
+    stats: dict | None = None,
 ) -> bool:
     """内部辅助：将 secrets 列表拆分/增量同步到 records + world_facts（按 turn_id 追加引用，不新建）。"""
     valid_secrets = [s for s in (secrets or []) if isinstance(s, dict) and str(s.get('content', '') or '').strip()]
@@ -789,6 +872,28 @@ def _sync_secrets_items(
         active_rec_ids: set[str] = set()
         active_fact_ids: set[str] = set()
 
+        # S1：先为每个 content 定 group_id（精确命中沿用；未命中再尝试延续旧组）
+        group_by_index: dict[int, str] = {}
+        if deactivate_missing:
+            pending: list[dict] = []
+            pending_idx: list[int] = []
+            seen_contents: set[str] = set()
+            for i, sec in enumerate(valid_secrets):
+                content = str(sec.get('content', '') or '').strip()
+                owner = canonical_owner(str(sec.get('owner', '') or '').strip())
+                exact = existing_secret_contents.get(content) or ''
+                group_by_index[i] = exact or f'sec_{_short_hash(content + "|" + owner)}'
+                if content in seen_contents:
+                    continue
+                seen_contents.add(content)
+                pending.append({'owner': owner, 'content': content, 'exact': exact})
+                pending_idx.append(i)
+            inherited = _match_secret_group_continuity(
+                r_store['items'], pending, already_used=set(), stats=stats,
+            )
+            for local_idx, gid in inherited.items():
+                group_by_index[pending_idx[local_idx]] = gid
+
         def _upsert_secret_rec(rec_payload: dict) -> None:
             nonlocal changed
             rid = rec_payload['id']
@@ -806,11 +911,13 @@ def _sync_secrets_items(
             rec_by_id[rid] = norm
             changed = True
 
-        for sec in valid_secrets:
+        for sec_idx, sec in enumerate(valid_secrets):
             content = str(sec.get('content', '') or '').strip()
             owner = canonical_owner(str(sec.get('owner', '') or '').strip())
             about = [owner] if owner else []
-            group_id = existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
+            group_id = group_by_index.get(sec_idx) or (
+                existing_secret_contents.get(content) or f'sec_{_short_hash(content + "|" + owner)}'
+            )
 
             # 真相本身 -> world_facts（已存在则恢复 active 并按 turn_id 追加 ref）
             fid = make_fact_id('inferred', content, salt=group_id)
