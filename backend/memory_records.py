@@ -744,21 +744,20 @@ _SECRET_GROUP_LOG_CHARS = 30
 _SECRET_CARRY_FIELDS: tuple[str, ...] = ('pinned', 'pin_when_present', 'flagged_wrong')
 
 
-def _secret_rec_predecessor(
+def _secret_rec_same_slot(
     items: list[dict],
     *,
     group_id: str,
     role: str,
     owner: str,
-    exclude_id: str,
-) -> dict | None:
-    """S2：同组同角色同 canonical owner、id 不同的已有记录中 created_turn 最小的一条。"""
+    exclude_id: str = '',
+) -> list[dict]:
+    """同 origin=secret、同组、同角色、同 canonical owner 的已有记录（保持 items 顺序）。"""
     if not group_id or not role or not owner:
-        return None
-    best: dict | None = None
-    best_turn = 0
+        return []
+    out: list[dict] = []
     for it in items:
-        if str(it.get('id', '') or '') == exclude_id:
+        if exclude_id and str(it.get('id', '') or '') == exclude_id:
             continue
         if it.get('origin') != 'secret':
             continue
@@ -768,11 +767,28 @@ def _secret_rec_predecessor(
             continue
         if canonical_owner(it.get('owner', '') or '') != owner:
             continue
-        turn = int(it.get('created_turn', 0) or 0)
-        if best is None or turn < best_turn:
-            best = it
-            best_turn = turn
-    return best
+        out.append(it)
+    return out
+
+
+def _secret_rec_earliest_turn(same_slot: list[dict]) -> int:
+    """S2-fix：created_turn 仍取同槽全部已有记录中最早的轮次。"""
+    turns = [int(it.get('created_turn', 0) or 0) for it in same_slot]
+    turns = [t for t in turns if t]
+    return min(turns) if turns else 0
+
+
+def _secret_rec_attribute_source(same_slot: list[dict]) -> dict | None:
+    """S2-fix：pinned / flagged_wrong 从「被替换的那一版」继承。
+
+    优先取本次同步开始前 active 的那条的记录；有多条时取 items 位置最靠后的；
+    没有 active 记录时退回同槽 items 位置最靠后的一条。
+    """
+    if not same_slot:
+        return None
+    active = [it for it in same_slot if it.get('active', True)]
+    pool = active or same_slot
+    return pool[-1] if pool else None
 
 
 def _secret_group_active_candidates(records: list[dict]) -> dict[str, str]:
@@ -941,22 +957,23 @@ def _sync_secrets_items(
                     changed = True
                 return
             norm = _normalize_record(rec_payload)
-            # S2：同组同角色同 owner 的已有记录作为前驱，继承 created_turn / pinned / flagged_wrong
-            predecessor = _secret_rec_predecessor(
+            # S2：created_turn 取同槽最早；属性从「被替换的那一版」继承（S2-fix）
+            same_slot = _secret_rec_same_slot(
                 r_store['items'],
                 group_id=str(rec_payload.get('secret_group_id', '') or ''),
                 role=str(rec_payload.get('secret_role', '') or ''),
                 owner=norm.get('owner', ''),
                 exclude_id=rid,
             )
-            if predecessor is not None:
-                prev_created = int(predecessor.get('created_turn', 0) or 0)
+            earliest = _secret_rec_earliest_turn(same_slot)
+            if earliest:
                 cur_created = int(norm.get('created_turn', 0) or 0)
-                if prev_created and (not cur_created or prev_created < cur_created):
-                    norm['created_turn'] = prev_created
+                if not cur_created or earliest < cur_created:
+                    norm['created_turn'] = earliest
+            attr_source = _secret_rec_attribute_source(same_slot)
+            if attr_source is not None:
                 for key in _SECRET_CARRY_FIELDS:
-                    if predecessor.get(key):
-                        norm[key] = copy.deepcopy(predecessor[key])
+                    norm[key] = copy.deepcopy(bool(attr_source.get(key)))
             r_store['items'].append(norm)
             rec_by_id[rid] = norm
             changed = True

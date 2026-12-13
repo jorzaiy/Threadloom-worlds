@@ -2682,3 +2682,125 @@ def test_s2_rollback_leaves_old_record_attributes(tmp_path, monkeypatch):
     assert after['flagged_wrong'] is True
     assert after['pinned'] is True
     assert after['created_turn'] == 45
+
+
+# ---------------------------------------------------------------------------
+# S2-fix：属性从「被替换的那一版」继承
+# ---------------------------------------------------------------------------
+
+S1_V2 = '陆小环已悄悄拉开后门栓，自明德堂后院翻墙而出，逃至背巷，现到长乐坊街口东侧'
+S1_V3 = '陆小环已悄悄拉开后门栓，自明德堂后院翻墙而出，逃至背巷，现到长乐坊街口东侧的茶摊'
+
+
+def _s2f_rec(sid, content, role='owner', owner='主角'):
+    return next(r for r in mr.load_records(sid)
+                if r.get('content') == content and r.get('secret_role') == role
+                and r.get('owner') == owner)
+
+
+def test_s2fix_v3_inherits_flag_set_on_v2(tmp_path, monkeypatch):
+    """S2-fix-l：v1→v2，标错 v2，v2→v3 → v3 flagged_wrong=True，created_turn 为 v1 的轮次。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2f_l'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2 = _s2f_rec(sid, S1_V2)
+    assert mr.set_record_flag(sid, v2['id'], flagged_wrong=True) is not None
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(S1_V3)], turn=47, reply_hash='h47',
+                           deactivate_missing=True, stats=stats)
+    assert stats.get('secret_group_continued') == 1
+    v3 = _s2f_rec(sid, S1_V3)
+    assert v3['active'] is True
+    assert v3['flagged_wrong'] is True
+    assert v3['created_turn'] == 45
+
+
+def test_s2fix_v3_does_not_revive_flag_cleared_on_v2(tmp_path, monkeypatch):
+    """S2-fix-m：标错 v1，v1→v2，取消 v2 标错，v2→v3 → v3 flagged_wrong=False。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2f_m'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    v1 = _s2f_rec(sid, S1_OLD)
+    mr.set_record_flag(sid, v1['id'], flagged_wrong=True)
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2 = _s2f_rec(sid, S1_V2)
+    assert v2['flagged_wrong'] is True
+    mr.set_record_flag(sid, v2['id'], flagged_wrong=False)
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V3)], turn=47, reply_hash='h47')
+    v3 = _s2f_rec(sid, S1_V3)
+    assert v3['flagged_wrong'] is False
+    assert v3['created_turn'] == 45
+
+
+def test_s2fix_pin_follows_replaced_version(tmp_path, monkeypatch):
+    """S2-fix-n：置顶 v1 → v2 取消置顶 → v3 不置顶；另一链 v2 才置顶 → v3 置顶。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+
+    sid = 'm1_s2f_n1'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    mr.set_record_pin(sid, _s2f_rec(sid, S1_OLD)['id'], pinned=True)
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2 = _s2f_rec(sid, S1_V2)
+    assert v2['pinned'] is True
+    mr.set_record_pin(sid, v2['id'], pinned=False)
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V3)], turn=47, reply_hash='h47')
+    assert _s2f_rec(sid, S1_V3)['pinned'] is False
+
+    sid2 = 'm1_s2f_n2'
+    mr.sync_state_secrets_to_records(sid2, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    assert _s2f_rec(sid2, S1_OLD)['pinned'] is False
+    mr.sync_state_secrets_to_records(sid2, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2b = _s2f_rec(sid2, S1_V2)
+    mr.set_record_pin(sid2, v2b['id'], pinned=True)
+    mr.sync_state_secrets_to_records(sid2, [_s1_secret(S1_V3)], turn=47, reply_hash='h47')
+    v3b = _s2f_rec(sid2, S1_V3)
+    assert v3b['pinned'] is True
+    assert v3b['created_turn'] == 45
+
+
+MIS_V1 = '以为密信在暗格里'
+MIS_V2 = '以为密信在暗格夹层里'
+MIS_V3 = '以为密信在暗格夹层的锦匣里'
+
+
+def test_s2fix_misbelief_flag_on_second_version(tmp_path, monkeypatch):
+    """S2-fix-o：misbelief 三版变动，只在第二版标错 → 第三版 flagged_wrong=True。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2f_o'
+    mr.sync_state_secrets_to_records(
+        sid, [_s1_secret(S1_OLD, misbelief={'陆小环': MIS_V1})], turn=45, reply_hash='h45')
+    mr.sync_state_secrets_to_records(
+        sid, [_s1_secret(S1_V2, misbelief={'陆小环': MIS_V2})], turn=46, reply_hash='h46')
+    mis2 = _s2f_rec(sid, MIS_V2, role='misbelief')
+    assert mis2['created_turn'] == 45
+    mr.set_record_flag(sid, mis2['id'], flagged_wrong=True)
+    mr.sync_state_secrets_to_records(
+        sid, [_s1_secret(S1_V3, misbelief={'陆小环': MIS_V3})], turn=47, reply_hash='h47')
+    mis3 = _s2f_rec(sid, MIS_V3, role='misbelief')
+    assert mis3['flagged_wrong'] is True
+    assert mis3['created_turn'] == 45
+
+
+def test_s2fix_rollback_keeps_v2_attributes(tmp_path, monkeypatch):
+    """S2-fix-p：回滚到 v2 → v2 记录自身属性不变，v3 inactive。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2f_p'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2 = _s2f_rec(sid, S1_V2)
+    mr.set_record_flag(sid, v2['id'], flagged_wrong=True)
+    mr.set_record_pin(sid, v2['id'], pinned=True)
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V3)], turn=47, reply_hash='h47')
+    v3 = _s2f_rec(sid, S1_V3)
+    assert v3['flagged_wrong'] is True and v3['pinned'] is True
+
+    # 回滚：按 t46 的 state 重同步
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_V2)], turn=46, reply_hash='h46')
+    v2_after = next(r for r in mr.load_records(sid) if r['id'] == v2['id'])
+    v3_after = next(r for r in mr.load_records(sid) if r['id'] == v3['id'])
+    assert v2_after['active'] is True
+    assert v2_after['flagged_wrong'] is True
+    assert v2_after['pinned'] is True
+    assert v2_after['created_turn'] == 45
+    assert v3_after['active'] is False
