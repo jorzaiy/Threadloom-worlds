@@ -870,6 +870,10 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     }
 
     reply_hash = hashlib.sha1(narrator_reply.encode('utf-8')).hexdigest()
+    # O1：model 配置为 dict 时存其 id 字符串，与旧记录保持一致
+    model_label = model_cfg.get('model', '')
+    if isinstance(model_label, dict):
+        model_label = str(model_label.get('id', '') or '')
     out_record = {
         'turn': turn,
         'turn_id': f'turn-{turn:04d}',
@@ -879,7 +883,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         'state_after': merged_state,
         'edited': False,
         'error': '',
-        'model': model_cfg.get('model', ''),
+        'model': model_label,
         'updated_at': int(time.time() * 1000),
     }
     if is_records_enabled():
@@ -892,6 +896,8 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
         }
         if isinstance(usage, dict) and usage.get('reasoning_tokens') is not None:
             diag['reasoning_tokens'] = usage.get('reasoning_tokens')
+        if isinstance(usage, dict) and usage.get('reasoning_chars') is not None:
+            diag['reasoning_chars'] = int(usage.get('reasoning_chars', 0) or 0)
         if records_dropped:
             diag['raw_on_truncation'] = str(reply or '')
         out_record['_summary_diag'] = diag
@@ -1114,7 +1120,7 @@ def _record_memory_extraction_trace(
     if isinstance(summary_diag, dict):
         logger.info(
             'Turn %d summary call: finish_reason=%s max_output_tokens=%d input_tokens=%d '
-            'output_tokens=%d reasoning_tokens=%s output_chars=%d',
+            'output_tokens=%d reasoning_tokens=%s output_chars=%d reasoning_chars=%s',
             int(turn),
             summary_diag.get('finish_reason'),
             int(summary_diag.get('max_output_tokens', 0) or 0),
@@ -1122,6 +1128,7 @@ def _record_memory_extraction_trace(
             int(summary_diag.get('output_tokens', 0) or 0),
             summary_diag.get('reasoning_tokens'),
             int(summary_diag.get('output_chars', 0) or 0),
+            summary_diag.get('reasoning_chars'),
         )
     try:
         from runtime_store import load_turn_trace, save_turn_trace, trace_runtime_settings
@@ -1147,6 +1154,8 @@ def _record_memory_extraction_trace(
         }
         if 'reasoning_tokens' in summary_diag:
             summary_call['reasoning_tokens'] = summary_diag['reasoning_tokens']
+        if 'reasoning_chars' in summary_diag:
+            summary_call['reasoning_chars'] = summary_diag['reasoning_chars']
         diag_payload['summary_call'] = summary_call
         if 'raw_on_truncation' in summary_diag:
             runtime['summary_raw_on_truncation'] = summary_diag['raw_on_truncation']

@@ -340,6 +340,13 @@ def call_model(config: dict, system_prompt: str, user_prompt: str) -> tuple[str,
         usage = data.get('usage', {})
         choice = (data.get('choices') or [{}])[0]
         finish_reason = choice.get('finish_reason')
+    # O1：非流式路径额外记录 message.reasoning_content 的字符数（有才写）
+    reasoning_chars = 0
+    message = choice.get('message') if isinstance(choice, dict) else None
+    if isinstance(message, dict):
+        rc = message.get('reasoning_content')
+        if isinstance(rc, str) and rc:
+            reasoning_chars = len(rc)
     result_usage = {
         'model': model['id'],
         'input_tokens': usage.get('prompt_tokens', 0),
@@ -349,4 +356,6 @@ def call_model(config: dict, system_prompt: str, user_prompt: str) -> tuple[str,
     details = usage.get('completion_tokens_details') if isinstance(usage, dict) else None
     if isinstance(details, dict) and isinstance(details.get('reasoning_tokens'), int):
         result_usage['reasoning_tokens'] = details['reasoning_tokens']
+    if reasoning_chars:
+        result_usage['reasoning_chars'] = reasoning_chars
     return reply, result_usage

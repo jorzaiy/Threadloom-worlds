@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """M1 单元测试：主观记录、客观事实、在场校验、说谎建模、一致性裁决、secrets 迁移与开关。"""
 import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -2804,3 +2805,109 @@ def test_s2fix_rollback_keeps_v2_attributes(tmp_path, monkeypatch):
     assert v2_after['pinned'] is True
     assert v2_after['created_turn'] == 45
     assert v3_after['active'] is False
+
+
+# ---------------------------------------------------------------------------
+# O1：小结 output 余量诊断（reasoning_chars / model 归一）
+# ---------------------------------------------------------------------------
+
+O1_REPLY = json.dumps({
+    'summary': '陆小环进茶馆。',
+    'state': {'time': '午时', 'location': '茶馆', 'onstage': ['掌柜'], 'goal': '打探',
+              'risks': [], 'items': [], 'secrets': []},
+    'facts': [], 'told': [], 'corrections': [],
+}, ensure_ascii=False)
+
+
+def _o1_setup(tmp_path, monkeypatch, sid):
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    monkeypatch.setattr('runtime_store.trace_runtime_settings', lambda: {'enabled': True, 'keep_last_turns': 40})
+    from runtime_store import save_history
+    save_history(sid, [
+        {'role': 'user', 'content': '我走进茶馆'},
+        {'role': 'assistant', 'content': '茶馆里人声鼎沸。', 'completion_status': 'complete'},
+    ])
+    return hashlib.sha1('茶馆里人声鼎沸。'.encode('utf-8')).hexdigest()
+
+
+def test_o1_reasoning_chars_written_to_diag_and_trace(tmp_path, monkeypatch, caplog):
+    """O1-a：usage 带 reasoning_chars=120 → diag 与 trace summary_call 都有该字段，INFO 行带数值。"""
+    sid = 'm1_o1_a'
+    reply_hash = _o1_setup(tmp_path, monkeypatch, sid)
+    monkeypatch.setattr('simple_memory.resolve_provider_model',
+                        lambda role: {'model': 'mock-model', 'max_output_tokens': 6000})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        O1_REPLY,
+        {'finish_reason': 'stop', 'input_tokens': 100, 'output_tokens': 900,
+         'reasoning_tokens': 700, 'reasoning_chars': 120},
+    ))
+    t1 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t1)
+    caplog.clear()
+    with caplog.at_level('INFO'):
+        sm._process_turn_summary(sid, t1, None)
+
+    assert any(
+        rec.levelname == 'INFO'
+        and 'Turn 1 summary call' in rec.message
+        and 'reasoning_chars=120' in rec.message
+        for rec in caplog.records
+    )
+    from runtime_store import load_turn_trace
+    summary_call = load_turn_trace(sid, 'turn-0001')['runtime']['memory_extraction']['summary_call']
+    assert summary_call['reasoning_chars'] == 120
+    assert summary_call['reasoning_tokens'] == 700
+    assert summary_call['output_chars'] == len(O1_REPLY)
+
+
+def test_o1_reasoning_chars_absent_when_not_reported(tmp_path, monkeypatch, caplog):
+    """O1-b：无 reasoning_chars → trace 无该字段，INFO 行为 None。"""
+    sid = 'm1_o1_b'
+    reply_hash = _o1_setup(tmp_path, monkeypatch, sid)
+    monkeypatch.setattr('simple_memory.resolve_provider_model',
+                        lambda role: {'model': 'mock-model', 'max_output_tokens': 6000})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        O1_REPLY, {'finish_reason': 'stop', 'input_tokens': 100, 'output_tokens': 200},
+    ))
+    t1 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t1)
+    caplog.clear()
+    with caplog.at_level('INFO'):
+        sm._process_turn_summary(sid, t1, None)
+
+    assert any(
+        rec.levelname == 'INFO'
+        and 'Turn 1 summary call' in rec.message
+        and 'reasoning_chars=None' in rec.message
+        for rec in caplog.records
+    )
+    from runtime_store import load_turn_trace
+    summary_call = load_turn_trace(sid, 'turn-0001')['runtime']['memory_extraction']['summary_call']
+    assert 'reasoning_chars' not in summary_call
+
+
+def test_o1_summary_model_stored_as_id_string(tmp_path, monkeypatch):
+    """O1-c：model 配置为 dict → turn_summaries 记录存 id 字符串；为字符串时不变。"""
+    sid = 'm1_o1_c'
+    reply_hash = _o1_setup(tmp_path, monkeypatch, sid)
+    monkeypatch.setattr('simple_memory.resolve_provider_model',
+                        lambda role: {'model': {'id': 'gemini-3.8-flash-medium', 'name': 'x'},
+                                      'max_output_tokens': 6000})
+    monkeypatch.setattr('simple_memory.call_model', lambda cfg, sys_p, usr_p: (
+        O1_REPLY, {'finish_reason': 'stop'},
+    ))
+    t1 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
+    sm.upsert_turn_summary(sid, t1)
+    sm._process_turn_summary(sid, t1, None)
+    rec1 = sm.load_turn_summaries(sid)[0]
+    assert rec1['model'] == 'gemini-3.8-flash-medium'
+    assert isinstance(rec1['model'], str)
+
+    sid2 = 'm1_o1_c_str'
+    reply_hash2 = _o1_setup(tmp_path, monkeypatch, sid2)
+    monkeypatch.setattr('simple_memory.resolve_provider_model',
+                        lambda role: {'model': 'gemini-3.8-flash-medium', 'max_output_tokens': 6000})
+    t2 = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash2, 'status': 'pending'}
+    sm.upsert_turn_summary(sid2, t2)
+    sm._process_turn_summary(sid2, t2, None)
+    assert sm.load_turn_summaries(sid2)[0]['model'] == 'gemini-3.8-flash-medium'
