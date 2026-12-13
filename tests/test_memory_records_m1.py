@@ -2594,3 +2594,91 @@ def test_s1_records_disabled_writes_nothing(tmp_path, monkeypatch):
     sm._process_turn_summary(sid, t_rec, None)
     assert not mr.records_path(sid).exists()
     assert not mr.world_facts_path(sid).exists()
+
+
+# ---------------------------------------------------------------------------
+# S2：secret 记录跨措辞版本继承 created_turn / pinned / flagged_wrong
+# ---------------------------------------------------------------------------
+
+def test_s2_flagged_wrong_carried_to_new_wording(tmp_path, monkeypatch):
+    """S2-h：owner 记录被标错，下一轮措辞微调（S1 继承）→ 新记录仍 flagged_wrong，召回不注入。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2_h'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD, knowers=['老掌柜'])], turn=45, reply_hash='h45')
+    old_owner = next(r for r in mr.load_records(sid) if r['content'] == S1_OLD and r['secret_role'] == 'owner')
+    assert mr.set_record_flag(sid, old_owner['id'], flagged_wrong=True) is not None
+
+    stats: dict = {}
+    mr._sync_secrets_items(sid, [_s1_secret(S1_NEW, knowers=['老掌柜'])], turn=46, reply_hash='h46',
+                           deactivate_missing=True, stats=stats)
+    assert stats.get('secret_group_continued') == 1
+    recs = mr.load_records(sid)
+    new_owner = next(r for r in recs if r['content'] == S1_NEW and r['secret_role'] == 'owner')
+    assert new_owner['secret_group_id'] == old_owner['secret_group_id']
+    assert new_owner['active'] is True
+    assert new_owner['flagged_wrong'] is True
+    assert new_owner['created_turn'] == 45
+
+    res = mr.recall_memory_for_turn(
+        sid, query=S1_NEW[:12], state={'onstage': ['陆小环'], 'location': '长乐坊'}, current_turn=47,
+        baseline_facts=[],
+    )
+    assert new_owner['id'] not in [it['id'] for it in res['injected_items']]
+    assert new_owner['content'] not in res['recall_block']
+
+
+def test_s2_misbelief_keeps_created_turn_and_pin(tmp_path, monkeypatch):
+    """S2-i：misbelief 文本变动 → 新记录 created_turn 为原值、pinned 保留。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2_i'
+    base = _s1_secret(S1_OLD, knowers=['老掌柜'], misbelief={'陆小环': '以为密信在暗格里'})
+    mr.sync_state_secrets_to_records(sid, [base], turn=45, reply_hash='h45')
+    old_mis = next(r for r in mr.load_records(sid) if r['secret_role'] == 'misbelief')
+    assert mr.set_record_pin(sid, old_mis['id'], pinned=True) is not None
+
+    tweaked = _s1_secret(S1_NEW, knowers=['老掌柜'], misbelief={'陆小环': '以为密信藏在暗格顶层'})
+    mr.sync_state_secrets_to_records(sid, [tweaked], turn=46, reply_hash='h46')
+    recs = mr.load_records(sid)
+    new_mis = next(r for r in recs if r['content'] == '以为密信藏在暗格顶层')
+    assert new_mis['created_turn'] == 45
+    assert new_mis['pinned'] is True
+    assert new_mis['active'] is True
+    # 旧 misbelief 记录被置为 inactive，自身属性不被改动
+    old_after = next(r for r in recs if r['id'] == old_mis['id'])
+    assert old_after['active'] is False
+    assert old_after['pinned'] is True
+    assert old_after['created_turn'] == 45
+
+
+def test_s2_no_predecessor_for_fresh_group(tmp_path, monkeypatch):
+    """S2-j：全新组（前驱不存在）→ created_turn 为当轮，无 pinned/flag。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2_j'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD)], turn=45, reply_hash='h45')
+    fresh = '掌柜在账册夹层里藏着一枚玄鸟纹铜牌'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD), _s1_secret(fresh)], turn=46, reply_hash='h46')
+    recs = mr.load_records(sid)
+    fresh_rec = next(r for r in recs if r['content'] == fresh and r['secret_role'] == 'owner')
+    assert fresh_rec['created_turn'] == 46
+    assert fresh_rec['pinned'] is False
+    assert fresh_rec['flagged_wrong'] is False
+
+
+def test_s2_rollback_leaves_old_record_attributes(tmp_path, monkeypatch):
+    """S2-k：回滚后旧记录自身属性（created_turn / pinned / flag）不被改动。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'm1_s2_k'
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD, knowers=['老掌柜'])], turn=45, reply_hash='h45')
+    old_owner = next(r for r in mr.load_records(sid) if r['content'] == S1_OLD and r['secret_role'] == 'owner')
+    mr.set_record_flag(sid, old_owner['id'], flagged_wrong=True)
+    mr.set_record_pin(sid, old_owner['id'], pinned=True)
+    before = next(r for r in mr.load_records(sid) if r['id'] == old_owner['id'])
+    assert before['flagged_wrong'] is True and before['pinned'] is True and before['created_turn'] == 45
+
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_NEW, knowers=['老掌柜'])], turn=46, reply_hash='h46')
+    mr.sync_state_secrets_to_records(sid, [_s1_secret(S1_OLD, knowers=['老掌柜'])], turn=45, reply_hash='h45')
+    after = next(r for r in mr.load_records(sid) if r['id'] == old_owner['id'])
+    assert after['active'] is True
+    assert after['flagged_wrong'] is True
+    assert after['pinned'] is True
+    assert after['created_turn'] == 45

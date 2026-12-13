@@ -740,6 +740,40 @@ def find_higher_authority_conflict(
 _SECRET_GROUP_CONTINUITY_MIN = 0.5
 _SECRET_GROUP_LOG_CHARS = 30
 
+# S2：secret 记录跨措辞版本继承的字段（last_hit_turn / source_refs 不继承）
+_SECRET_CARRY_FIELDS: tuple[str, ...] = ('pinned', 'pin_when_present', 'flagged_wrong')
+
+
+def _secret_rec_predecessor(
+    items: list[dict],
+    *,
+    group_id: str,
+    role: str,
+    owner: str,
+    exclude_id: str,
+) -> dict | None:
+    """S2：同组同角色同 canonical owner、id 不同的已有记录中 created_turn 最小的一条。"""
+    if not group_id or not role or not owner:
+        return None
+    best: dict | None = None
+    best_turn = 0
+    for it in items:
+        if str(it.get('id', '') or '') == exclude_id:
+            continue
+        if it.get('origin') != 'secret':
+            continue
+        if str(it.get('secret_group_id', '') or '') != group_id:
+            continue
+        if str(it.get('secret_role', '') or '') != role:
+            continue
+        if canonical_owner(it.get('owner', '') or '') != owner:
+            continue
+        turn = int(it.get('created_turn', 0) or 0)
+        if best is None or turn < best_turn:
+            best = it
+            best_turn = turn
+    return best
+
 
 def _secret_group_active_candidates(records: list[dict]) -> dict[str, str]:
     """本次同步前 active 的 secret owner/knower 组：group_id -> content。"""
@@ -907,6 +941,22 @@ def _sync_secrets_items(
                     changed = True
                 return
             norm = _normalize_record(rec_payload)
+            # S2：同组同角色同 owner 的已有记录作为前驱，继承 created_turn / pinned / flagged_wrong
+            predecessor = _secret_rec_predecessor(
+                r_store['items'],
+                group_id=str(rec_payload.get('secret_group_id', '') or ''),
+                role=str(rec_payload.get('secret_role', '') or ''),
+                owner=norm.get('owner', ''),
+                exclude_id=rid,
+            )
+            if predecessor is not None:
+                prev_created = int(predecessor.get('created_turn', 0) or 0)
+                cur_created = int(norm.get('created_turn', 0) or 0)
+                if prev_created and (not cur_created or prev_created < cur_created):
+                    norm['created_turn'] = prev_created
+                for key in _SECRET_CARRY_FIELDS:
+                    if predecessor.get(key):
+                        norm[key] = copy.deepcopy(predecessor[key])
             r_store['items'].append(norm)
             rec_by_id[rid] = norm
             changed = True
