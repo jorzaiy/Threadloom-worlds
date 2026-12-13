@@ -314,6 +314,7 @@ def call_model(config: dict, system_prompt: str, user_prompt: str) -> tuple[str,
     if isinstance(extra_body, dict):
         for key, value in extra_body.items():
             payload.setdefault(key, value)
+    choice = None
     if config.get('stream'):
         payload['stream'] = True
         try:

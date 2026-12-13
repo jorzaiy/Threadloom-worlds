@@ -96,3 +96,34 @@ def test_o1_empty_content_reasoning_fallback_unchanged(monkeypatch):
     reply, usage = model_client.call_model(_base_config(), 'system', 'user')
     assert reply == '{"carryover_signals": []}'
     assert usage['reasoning_chars'] == len('{"carryover_signals": []}')
+
+
+def test_o1fix_stream_success_does_not_raise(monkeypatch):
+    """O1-fix-a：流式成功路径（不回退）不抛 UnboundLocalError，且不写 reasoning_chars。"""
+    def fake_stream(url, payload, headers):
+        return 'hello world reply', {'prompt_tokens': 5, 'completion_tokens': 3}, 'stop'
+
+    monkeypatch.setattr(model_client, '_post_stream_chat', fake_stream)
+    reply, usage = model_client.call_model(_base_config(stream=True), 'system', 'user')
+    assert reply == 'hello world reply'
+    assert usage['input_tokens'] == 5
+    assert usage['output_tokens'] == 3
+    assert usage['finish_reason'] == 'stop'
+    assert 'reasoning_chars' not in usage
+
+
+def test_o1fix_stream_fallback_records_reasoning_chars(monkeypatch):
+    """O1-fix-b：流式回退到非流式时不抛错。
+
+    实际行为：回退分支会覆盖 message/choice，因此非流式响应里的
+    message.reasoning_content 会被记录成 reasoning_chars。
+    """
+    def fake_stream(url, payload, headers):
+        return '短', None, None
+
+    monkeypatch.setattr(model_client, '_post_stream_chat', fake_stream)
+    _fake_response(monkeypatch, {'content': '{"ok": true}', 'reasoning_content': '想' * 42})
+    reply, usage = model_client.call_model(_base_config(stream=True), 'system', 'user')
+    assert reply == '{"ok": true}'
+    assert usage['finish_reason'] == 'stop'
+    assert usage['reasoning_chars'] == 42
