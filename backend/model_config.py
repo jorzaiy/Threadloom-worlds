@@ -152,7 +152,7 @@ STATE_KEEPER_CANDIDATE_DEFAULT = {
 DEFAULT_SUMMARIZER = {
     'model': '',
 }
-SUMMARIZER_MIN_OUTPUT_TOKENS = 4000
+SUMMARIZER_MIN_OUTPUT_TOKENS = 8000
 SYSTEM_ROLE_DEFAULTS = {
     'narrator': {
         'provider': 'llm',
@@ -193,7 +193,7 @@ SYSTEM_MODEL_DEFAULTS = {
         'provider': SITE_PROVIDER_NAME,
         'model': '',
         'temperature': 0.3,
-        'max_output_tokens': 4000,
+        'max_output_tokens': SUMMARIZER_MIN_OUTPUT_TOKENS,
         'stream': False,
     },
     'state_keeper_candidate': copy.deepcopy(STATE_KEEPER_CANDIDATE_DEFAULT),
@@ -849,7 +849,11 @@ def load_runtime_config() -> dict:
         'provider': SITE_PROVIDER_NAME,
         'model': summarizer.get('model', '') or narrator.get('model', ''),
         'temperature': float(summarizer_defaults.get('temperature', 0.3) or 0.3),
-        'max_output_tokens': max(int(summarizer_defaults.get('max_output_tokens', 4000) or 4000), 4000),
+        'max_output_tokens': max(
+            int(summarizer_defaults.get('max_output_tokens', SUMMARIZER_MIN_OUTPUT_TOKENS)
+                or SUMMARIZER_MIN_OUTPUT_TOKENS),
+            SUMMARIZER_MIN_OUTPUT_TOKENS,
+        ),
         'stream': bool(summarizer_defaults.get('stream', False)),
         'response_format': {'type': 'json_object'},
     }

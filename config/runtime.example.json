@@ -35,7 +35,7 @@
     },
     "summarizer": {
       "temperature": 0.3,
-      "max_output_tokens": 4000,
+      "max_output_tokens": 8000,
       "stream": false
     }
   },
