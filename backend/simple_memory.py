@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.error import HTTPError
 
 try:
     from atomic_io import atomic_write_json, atomic_write_text
@@ -939,6 +940,28 @@ def _memory_thresholds() -> tuple[int, int]:
     return big_every, super_every
 
 
+def _log_summary_http_error(label: str, err: Exception) -> None:
+    """大/超级总结调用 HTTP 失败时，记录状态码与响应体前 500 字。
+
+    仅写日志：读 body 失败一律吞掉，绝不因此再抛，也不改变原有失败处理逻辑。
+    """
+    if not isinstance(err, HTTPError):
+        return
+    status = getattr(err, 'code', None)
+    body_text = ''
+    try:
+        raw = err.read()
+        if isinstance(raw, (bytes, bytearray)):
+            body_text = bytes(raw).decode('utf-8', 'replace')
+        elif raw is None:
+            body_text = ''
+        else:
+            body_text = str(raw)
+    except Exception:
+        body_text = '<body unreadable>'
+    logger.warning('%s failed: http_status=%s body=%s', label, status, body_text[:500])
+
+
 def generate_big_summary(session_id: str, index: int, *, big_every: int | None = None) -> dict:
     """生成第 index 份大总结（覆盖 big_every 轮小结）。"""
     if big_every is None:
@@ -983,7 +1006,11 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
     # R1-a：大总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
     model_cfg['response_format'] = None
 
-    reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+    try:
+        reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+    except HTTPError as err:
+        _log_summary_http_error(f'Big summary B{index} call', err)
+        raise
     content = reply.strip()
 
     # ★ 校验与自动重试/补回
@@ -997,6 +1024,8 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
             try:
                 retry_reply, _ = call_model(model_cfg, system_prompt, retry_prompt)
                 content = retry_reply.strip()
+            except HTTPError as err:
+                _log_summary_http_error(f'Big summary B{index} ★ retry call', err)
             except Exception:
                 pass
             content, restored_stars = verify_and_restore_stars(content, prev_big_content)
@@ -1048,7 +1077,11 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
     # R1-a：超级总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
     model_cfg['response_format'] = None
 
-    reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+    try:
+        reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+    except HTTPError as err:
+        _log_summary_http_error(f'Super summary S{index} call', err)
+        raise
     content = reply.strip()
 
     restored_stars = []
@@ -1061,6 +1094,8 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
             try:
                 retry_reply, _ = call_model(model_cfg, system_prompt, retry_prompt)
                 content = retry_reply.strip()
+            except HTTPError as err:
+                _log_summary_http_error(f'Super summary S{index} ★ retry call', err)
             except Exception:
                 pass
             content, restored_stars = verify_and_restore_stars(content, reference_for_stars)
