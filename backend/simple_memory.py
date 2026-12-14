@@ -944,6 +944,40 @@ def _memory_thresholds() -> tuple[int, int]:
 BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS = 180
 
 
+def _safe_int(value) -> int:
+    """把 usage 里的数值安全转成 int，异常或缺失一律按 0。"""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _log_summary_usage(label: str, model_cfg: dict, usage, reply) -> None:
+    """R3-a：大/超级总结调用成功后补记 finish_reason 与 token 用量。
+
+    纯诊断，任何异常都不得影响生成结果；records_enabled 关时不写。
+    """
+    try:
+        if not is_records_enabled():
+            return
+        info = usage if isinstance(usage, dict) else {}
+        reasoning_chars = info.get('reasoning_chars')
+        logger.info(
+            '%s: finish_reason=%s max_output_tokens=%d input_tokens=%d '
+            'output_tokens=%d reasoning_tokens=%s output_chars=%d reasoning_chars=%s',
+            label,
+            info.get('finish_reason'),
+            _safe_int(model_cfg.get('max_output_tokens')),
+            _safe_int(info.get('input_tokens')),
+            _safe_int(info.get('output_tokens')),
+            info.get('reasoning_tokens'),
+            len(str(reply or '')),
+            None if reasoning_chars is None else _safe_int(reasoning_chars),
+        )
+    except Exception:
+        pass
+
+
 def _log_summary_http_error(label: str, err: Exception) -> None:
     """大/超级总结调用 HTTP 失败时，记录状态码与响应体前 500 字。
 
@@ -1016,10 +1050,12 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
     )
 
     try:
-        reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+        reply, usage = call_model(model_cfg, system_prompt, user_prompt)
     except HTTPError as err:
         _log_summary_http_error(f'Big summary B{index} call', err)
         raise
+    # R3-a：纯诊断日志，放在 strip 之前以记录原始回复长度
+    _log_summary_usage(f'Big summary B{index} call', model_cfg, usage, reply)
     content = reply.strip()
 
     # ★ 校验与自动重试/补回
@@ -1031,7 +1067,8 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
             logger.info("Big summary retry for missing stars: %s", missing_stars)
             retry_prompt = user_prompt + f"\n\n注意：上一版人物档案中的重要角色 {missing_stars} 必须保留 ★ 标记与完整档案！请重新输出完整大总结。"
             try:
-                retry_reply, _ = call_model(model_cfg, system_prompt, retry_prompt)
+                retry_reply, retry_usage = call_model(model_cfg, system_prompt, retry_prompt)
+                _log_summary_usage(f'Big summary B{index} ★ retry call', model_cfg, retry_usage, retry_reply)
                 content = retry_reply.strip()
             except HTTPError as err:
                 _log_summary_http_error(f'Big summary B{index} ★ retry call', err)
@@ -1092,10 +1129,12 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
     )
 
     try:
-        reply, _ = call_model(model_cfg, system_prompt, user_prompt)
+        reply, usage = call_model(model_cfg, system_prompt, user_prompt)
     except HTTPError as err:
         _log_summary_http_error(f'Super summary S{index} call', err)
         raise
+    # R3-a：纯诊断日志，放在 strip 之前以记录原始回复长度
+    _log_summary_usage(f'Super summary S{index} call', model_cfg, usage, reply)
     content = reply.strip()
 
     restored_stars = []
@@ -1106,7 +1145,8 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
         if missing_stars:
             retry_prompt = user_prompt + f"\n\n注意：重要角色 {missing_stars} 必须保留 ★ 标记与完整档案！请重新输出。"
             try:
-                retry_reply, _ = call_model(model_cfg, system_prompt, retry_prompt)
+                retry_reply, retry_usage = call_model(model_cfg, system_prompt, retry_prompt)
+                _log_summary_usage(f'Super summary S{index} ★ retry call', model_cfg, retry_usage, retry_reply)
                 content = retry_reply.strip()
             except HTTPError as err:
                 _log_summary_http_error(f'Super summary S{index} ★ retry call', err)
