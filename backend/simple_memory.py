@@ -980,6 +980,8 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
     model_cfg = resolve_provider_model('summarizer')
     model_cfg['max_output_tokens'] = 8000
     model_cfg['stream'] = False
+    # R1-a：大总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
+    model_cfg['response_format'] = None
 
     reply, _ = call_model(model_cfg, system_prompt, user_prompt)
     content = reply.strip()
@@ -1043,6 +1045,8 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
     model_cfg = resolve_provider_model('summarizer')
     model_cfg['max_output_tokens'] = 8000
     model_cfg['stream'] = False
+    # R1-a：超级总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
+    model_cfg['response_format'] = None
 
     reply, _ = call_model(model_cfg, system_prompt, user_prompt)
     content = reply.strip()
