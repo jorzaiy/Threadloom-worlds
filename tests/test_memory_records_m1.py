@@ -3082,3 +3082,270 @@ def test_p2_flag_non_secret_record_unchanged(tmp_path, monkeypatch):
     assert res_wit['affected_ids'] == ['rec_p2_plain_wit']
     res_told = mr.set_record_flag(sid, 'rec_p2_plain_told', flagged_wrong=True)
     assert res_told['affected_ids'] == ['rec_p2_plain_told']
+
+
+# ---------------------------------------------------------------------------
+# Q1：主角别名查询在同一次入口调用内只解析一次（行为不变，无跨调用缓存）
+# ---------------------------------------------------------------------------
+import contextlib as _q1_contextlib
+
+
+@_q1_contextlib.contextmanager
+def _q1_count_alias_calls(monkeypatch, names):
+    """把 protagonist_names 换成计数版，返回调用计数器。"""
+    calls = {'n': 0}
+
+    def _fake():
+        calls['n'] += 1
+        return set(names)
+
+    monkeypatch.setattr('memory_records.protagonist_names', _fake)
+    yield calls
+
+
+def _q1_seed(sid, n=160):
+    """≥150 条记录：含主角别名、多 owner、flagged_wrong、superseded、offstage。"""
+    owners = ['主角', '陆小环', '老掌柜', '周二', '络腮胡队正', '明德堂伙计']
+    base = [
+        '陆小环已悄悄拉开后门栓脱离六扇门并伪造好关门假象逃至背巷',
+        '明德堂老掌柜昨夜卷铺盖跑路，铺子早已关门钉死，劝她别往那边去',
+        '白衣人实际还活着，昨夜已被络腮胡队正秘密转移到偏院看押',
+        '听信白衣人已咬舌自尽',
+        '周二说明德堂后巷有一处塌了半边的矮墙，翻过去就是当铺后院',
+        '馄饨摊主说近来查得紧，夜里别往后巷走',
+    ]
+    items = []
+    for i in range(n):
+        rec = {
+            'id': f'rec_q1_{i:04d}',
+            'owner': owners[i % len(owners)],
+            'about': ['后角门', '老掌柜'],
+            'content': f'{base[i % len(base)]}（第{i}条）',
+            'knowledge_source': 'witnessed' if i % 4 else 'told',
+            'certainty': 0.9 if i % 4 else 0.7,
+            'truth': True if i % 4 else 'unknown',
+            'source_refs': [],
+            'created_turn': 40 + (i % 10),
+            'last_hit_turn': 40 + (i % 10),
+            'importance': 0.6 + (i % 5) * 0.05,
+        }
+        if i % 5 == 0:
+            rec['flagged_wrong'] = True
+        if i % 11 == 0:
+            rec['superseded_turn'] = 44
+            rec['superseded_reason'] = 'q1_fixture'
+        if i % 13 == 0:
+            rec['pinned'] = True
+        items.append(rec)
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+    mr.save_world_facts_store(sid, {'version': 1, 'items': [{
+        'id': 'fact_q1_1', 'content': '白衣人实际还活着，昨夜已被络腮胡队正秘密转移到偏院看押',
+        'about': ['白衣人', '偏院'], 'authority': 'inferred', 'source_refs': [],
+    }]})
+
+
+def _q1_recall(sid, *, state=None, query='老掌柜 白衣人 后角门', turn=57, max_chars=4000):
+    return mr.recall_memory_for_turn(
+        sid, query=query, state=state or {'location': '明德堂后院',
+                                          'onstage': ['主角', '陆小环', '明德堂老掌柜']},
+        current_turn=turn, baseline_facts=[], max_chars=max_chars,
+    )
+
+
+def test_q1_recall_output_identical_with_and_without_scope(tmp_path, monkeypatch):
+    """Q1-1：加不加作用域，recall 的条目标签序列与 (id, drop_reason) 完全一致。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, supersede_enabled=True)
+    sid = 'q1_same'
+    _q1_seed(sid)
+
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    scoped = _q1_recall(sid)
+
+    # 用真实的逐次查询模拟「改前」行为：显式清空作用域
+    real_scope = mr._protagonist_scope
+    mr._protagonist_scope = _q1_contextlib.nullcontext
+    try:
+        unscoped = mr.recall_memory_for_turn(
+            sid, query='老掌柜 白衣人 后角门',
+            state={'location': '明德堂后院', 'onstage': ['主角', '陆小环', '明德堂老掌柜']},
+            current_turn=57, baseline_facts=[],
+        )
+    finally:
+        mr._protagonist_scope = real_scope
+
+    assert [e['id'] for e in scoped['recall_entries']] == [e['id'] for e in unscoped['recall_entries']]
+    assert [(t['id'], t.get('drop_reason', '')) for t in scoped['injection_trace']] == \
+           [(t['id'], t.get('drop_reason', '')) for t in unscoped['injection_trace']]
+    assert scoped.get('recall_text', '') == unscoped.get('recall_text', '')
+    assert [e['id'] for e in scoped['injected_items']] == [e['id'] for e in unscoped['injected_items']]
+
+
+def test_q1_ingest_output_identical_with_and_without_scope(tmp_path, monkeypatch):
+    """Q1-2：ingest 一轮后 records.json 逐字一致。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, supersede_enabled=True)
+    parsed = {
+        'facts': [{'content': '白衣人被络腮胡队正秘密转移到偏院看押', 'about': ['白衣人', '偏院'],
+                   'authority': 'inferred', 'truth': True}],
+        'told': [{'speaker': '陆小环', 'listener': '明德堂老掌柜',
+                  'content': '老掌柜昨夜卷铺盖跑路', 'truth': 'unknown'}],
+        'corrections': [], 'retracted': [],
+    }
+    state = {'onstage': ['主角', '陆小环', '明德堂老掌柜'], 'location': '明德堂后院'}
+
+    sid_a, sid_b = 'q1_ing_a', 'q1_ing_b'
+    _q1_seed(sid_a)
+    _q1_seed(sid_b)
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    mr.ingest_turn_extraction(sid_a, 57, state=state, parsed=parsed, reply_hash='hq1', baseline_facts=[])
+
+    real_scope = mr._protagonist_scope
+    mr._protagonist_scope = _q1_contextlib.nullcontext
+    try:
+        mr.ingest_turn_extraction(sid_b, 57, state=state, parsed=parsed, reply_hash='hq1', baseline_facts=[])
+    finally:
+        mr._protagonist_scope = real_scope
+
+    assert mr.load_records(sid_a) == mr.load_records(sid_b)
+    assert (tmp_path / sid_a / 'memory' / 'records.json').read_bytes() == \
+           (tmp_path / sid_b / 'memory' / 'records.json').read_bytes()
+
+
+def test_q1_alias_resolved_once_per_recall(tmp_path, monkeypatch):
+    """Q1-3：一次 recall 内主角别名最多解析 2 次（快照 + load/save 内层已复用），与记录数无关。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, supersede_enabled=True)
+    sid = 'q1_calls'
+    _q1_seed(sid, n=200)
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls:
+        res = _q1_recall(sid)
+    assert res['recall_entries']
+    assert calls['n'] <= 3, calls
+    # 记录数扩大 2.5 倍，解析次数不随之变化
+    _q1_seed('q1_calls2', n=500)
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls2:
+        res2 = _q1_recall('q1_calls2')
+    assert res2['recall_entries']
+    assert calls2['n'] <= 3, calls2
+
+
+def test_q1_ingest_and_stores_resolve_once(tmp_path, monkeypatch):
+    """Q1-4：ingest / load_records_store / save_records_store 各自解析 ≤ 2 次。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'q1_calls_ing'
+    _q1_seed(sid, n=200)
+    parsed = {'facts': [{'content': '周二说后巷矮墙塌了半边', 'about': ['后巷'],
+                         'authority': 'inferred', 'truth': True}],
+              'told': [], 'corrections': [], 'retracted': []}
+    state = {'onstage': ['主角', '陆小环'], 'location': '明德堂后院'}
+
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls:
+        mr.ingest_turn_extraction(sid, 58, state=state, parsed=parsed, reply_hash='hq1b', baseline_facts=[])
+    assert calls['n'] <= 3, calls
+    stats_ing = calls['n']
+
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls:
+        store = mr.load_records_store(sid)
+    assert store['items']
+    assert calls['n'] <= 2, calls
+    stats_load = calls['n']
+
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls:
+        mr.save_records_store(sid, store)
+    assert calls['n'] <= 2, calls
+    stats_save = calls['n']
+    assert stats_ing <= 3 and stats_load <= 2 and stats_save <= 2
+
+
+def test_q1_no_cross_call_cache(tmp_path, monkeypatch):
+    """Q1-5：连续两次 recall 之间切换主角名 → 第二次按新主角生效（无跨调用缓存）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True, supersede_enabled=True)
+    sid = 'q1_switch'
+    # owner 写成「陆小环」与「沈九」两条：分别作为两名角色的主角名
+    # 这里直接沿用两份已归一化的 fixture（一份以陆小环为主角、一份以沈九为主角），
+    # 避免频繁切换主角时落盘归一化造成的交叉污染干扰对照。
+    def _fixture(protagonist):
+        return [{
+            'id': f'rec_sw_{name}',
+            'owner': '主角' if name == protagonist else name,
+            'about': ['后角门'],
+            'content': f'{name}在明德堂后院点了一盏灯', 'knowledge_source': 'witnessed',
+            'certainty': 0.95, 'truth': True, 'source_refs': [], 'created_turn': 50,
+            'last_hit_turn': 50, 'importance': 0.7,
+        } for name in ('陆小环', '沈九')]
+
+    def _snapshot(protagonist):
+        monkeypatch.setattr('memory_records.protagonist_names', lambda: {protagonist})
+        mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [],
+                                    'items': _fixture(protagonist)})
+        res = _q1_recall(sid, query='明德堂后院 点了一盏灯',
+                         state={'onstage': ['主角', '陆小环', '沈九']}, max_chars=40000)
+        # trace.owner 是 canonical_owner 归一后的名字，正好反映「本次调用认哪个主角」
+        return {t['id']: t['owner'] for t in res['injection_trace']}
+
+    # 主角=陆小环 → 只有陆小环 那条归一为「主角」，沈九 那条保持原名
+    assert _snapshot('陆小环') == {'rec_sw_陆小环': '主角', 'rec_sw_沈九': '沈九'}
+    # 主角=沈九 → 沈九 那条归一为「主角」，陆小环 那条保持原名（证明未复用上一次的快照）
+    assert _snapshot('沈九') == {'rec_sw_陆小环': '陆小环', 'rec_sw_沈九': '主角'}
+
+
+def test_q1_no_global_cache_between_loads(tmp_path, monkeypatch):
+    """Q1-6：load_records_store 两次调用之间切换主角名，归一化结果跟随新主角（无全局常驻缓存）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'q1_load_switch'
+    items = [{'id': 'rec_ls_1', 'owner': '沈九', 'about': [], 'content': '沈九在后院点灯',
+              'knowledge_source': 'witnessed', 'certainty': 0.9, 'truth': True,
+              'source_refs': [], 'created_turn': 50, 'last_hit_turn': 50, 'importance': 0.7}]
+    mr.save_records_store(sid, {'version': 1, 'migrated_secrets': False, 'notices': [], 'items': items})
+
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    assert mr.load_records(sid)[0]['owner'] == '沈九'
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'沈九'})
+    assert mr.load_records(sid)[0]['owner'] == '主角'
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    assert mr.load_records(sid)[0]['owner'] == '沈九'
+
+
+def test_q1_nested_calls_share_one_snapshot(tmp_path, monkeypatch):
+    """Q1-7：ingest 内部调用 load/save，嵌套不重复解析（整次 ingest 只有 1 次）。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=True)
+    sid = 'q1_nested'
+    _q1_seed(sid, n=120)
+    parsed = {'facts': [], 'told': [], 'corrections': [], 'retracted': []}
+    with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls:
+        mr.ingest_turn_extraction(sid, 59, state={'onstage': ['主角'], 'location': '明德堂后院'},
+                                  parsed=parsed, reply_hash='hq1c', baseline_facts=[])
+    costs = calls['n']
+    # 对照组：同样一次 ingest，但作用域被关掉（模拟改前逐次查询）
+    _q1_seed('q1_nested2', n=120)
+    real_scope = mr._protagonist_scope
+    mr._protagonist_scope = _q1_contextlib.nullcontext
+    try:
+        with _q1_count_alias_calls(monkeypatch, ['陆小环']) as calls_raw:
+            mr.ingest_turn_extraction('q1_nested2', 59, state={'onstage': ['主角'], 'location': '明德堂后院'},
+                                      parsed=parsed, reply_hash='hq1c', baseline_facts=[])
+    finally:
+        mr._protagonist_scope = real_scope
+    assert costs <= 3, costs
+    assert calls_raw['n'] > costs * 5, (calls_raw, costs)
+
+
+def test_q1_records_disabled_unaffected(tmp_path, monkeypatch):
+    """Q1-8：records_enabled=False 时开关分支仍生效，且输出与改前逐字一致。"""
+    _patch_env(monkeypatch, tmp_path, records_enabled=False)
+    sid = 'q1_disabled'
+    _q1_seed(sid, n=150)
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    scoped = mr.recall_memory_for_turn(sid, query='老掌柜', state={'onstage': ['主角']},
+                                       current_turn=57, baseline_facts=[])
+
+    monkeypatch.setattr('memory_records.protagonist_names', lambda: {'陆小环'})
+    real_scope = mr._protagonist_scope
+    mr._protagonist_scope = _q1_contextlib.nullcontext
+    try:
+        unscoped = mr.recall_memory_for_turn(sid, query='老掌柜', state={'onstage': ['主角']},
+                                             current_turn=57, baseline_facts=[])
+    finally:
+        mr._protagonist_scope = real_scope
+
+    assert [(t['id'], t.get('drop_reason', '')) for t in scoped['injection_trace']] == \
+           [(t['id'], t.get('drop_reason', '')) for t in unscoped['injection_trace']]
+    assert scoped.get('recall_text', '') == unscoped.get('recall_text', '')

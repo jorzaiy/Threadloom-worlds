@@ -6,7 +6,10 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -198,12 +201,48 @@ def make_fact_id(authority: str, content: str, salt: str = '') -> str:
     return 'fact_' + _short_hash(f'{authority}|{content}|{salt}')
 
 
+# 一次入口调用（recall / ingest / load / save）内解析一次主角别名。
+# 用 ContextVar 承载「本次调用」的快照：不跨调用常驻，嵌套调用复用外层快照，
+# 每次入口都重新读取当前角色，因此切换角色后下一次调用立即生效。
+_PROTAGONIST_SCOPE: contextvars.ContextVar[Optional[frozenset[str]]] = contextvars.ContextVar(
+    'memory_records_protagonist_scope', default=None,
+)
+
+
+@contextlib.contextmanager
+def _protagonist_scope():
+    if _PROTAGONIST_SCOPE.get() is not None:
+        yield  # 嵌套调用：复用外层快照，不重复读盘
+        return
+    try:
+        names = frozenset(protagonist_names())
+    except Exception:
+        names = frozenset()
+    token = _PROTAGONIST_SCOPE.set(names)
+    try:
+        yield
+    finally:
+        _PROTAGONIST_SCOPE.reset(token)
+
+
+def _scoped_protagonists(fn):
+    """入口装饰器：整次调用共用一个主角别名快照。"""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _protagonist_scope():
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 def is_protagonist_alias(name: str) -> bool:
     clean = str(name or '').strip()
     if not clean:
         return False
     if clean in _PROTAGONIST_ALIASES or clean.lower() == 'protagonist':
         return True
+    scoped = _PROTAGONIST_SCOPE.get()
+    if scoped is not None:
+        return clean in scoped
     try:
         return clean in protagonist_names()
     except Exception:
@@ -316,6 +355,7 @@ def _normalize_world_fact(raw: dict) -> dict:
 # 存储读写 (atomic_io)
 # ---------------------------------------------------------------------------
 
+@_scoped_protagonists
 def load_records_store(session_id: str) -> dict:
     path = records_path(session_id)
     default = {'version': 1, 'items': [], 'migrated_secrets': False, 'notices': []}
@@ -338,6 +378,7 @@ def load_records_store(session_id: str) -> dict:
     return default
 
 
+@_scoped_protagonists
 def save_records_store(session_id: str, store: dict) -> None:
     path = records_path(session_id)
     payload = {
@@ -1778,6 +1819,7 @@ def _apply_retracted_supersede(
             _push_supersede_candidate(stats, cand)
 
 
+@_scoped_protagonists
 def ingest_turn_extraction(
     session_id: str,
     turn: int,
@@ -2516,6 +2558,7 @@ def _format_fact_line(fact: dict) -> str:
     return f"- （{auth_label}）{fact['content']}{conflict_mark}"
 
 
+@_scoped_protagonists
 def recall_memory_for_turn(
     session_id: str,
     *,
