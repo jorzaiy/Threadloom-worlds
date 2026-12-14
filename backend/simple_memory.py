@@ -19,7 +19,7 @@ from urllib.error import HTTPError
 
 try:
     from atomic_io import atomic_write_json, atomic_write_text
-    from model_client import call_model
+    from model_client import _request_timeout, call_model
     from model_config import resolve_provider_model
     from paths import (
         active_character_id,
@@ -41,7 +41,7 @@ try:
     )
 except ImportError:
     from .atomic_io import atomic_write_json, atomic_write_text
-    from .model_client import call_model
+    from .model_client import _request_timeout, call_model
     from .model_config import resolve_provider_model
     from .paths import (
         active_character_id,
@@ -940,6 +940,10 @@ def _memory_thresholds() -> tuple[int, int]:
     return big_every, super_every
 
 
+# R2：大/超级总结一次性长文本整合，读超时不能沿用逐轮小结的 45 秒默认值。
+BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS = 180
+
+
 def _log_summary_http_error(label: str, err: Exception) -> None:
     """大/超级总结调用 HTTP 失败时，记录状态码与响应体前 500 字。
 
@@ -1005,6 +1009,11 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
     model_cfg['stream'] = False
     # R1-a：大总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
     model_cfg['response_format'] = None
+    # R2：读超时只抬不降（角色已配更大值则保持原值）
+    model_cfg['timeout_seconds'] = max(
+        _request_timeout(model_cfg.get('timeout_seconds')),
+        BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS,
+    )
 
     try:
         reply, _ = call_model(model_cfg, system_prompt, user_prompt)
@@ -1076,6 +1085,11 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
     model_cfg['stream'] = False
     # R1-a：超级总结要求四段 Markdown，不能继承 summarizer 的 json_object 约束
     model_cfg['response_format'] = None
+    # R2：读超时只抬不降（角色已配更大值则保持原值）
+    model_cfg['timeout_seconds'] = max(
+        _request_timeout(model_cfg.get('timeout_seconds')),
+        BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS,
+    )
 
     try:
         reply, _ = call_model(model_cfg, system_prompt, user_prompt)
