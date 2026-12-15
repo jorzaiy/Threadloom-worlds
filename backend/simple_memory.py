@@ -944,6 +944,25 @@ def _memory_thresholds() -> tuple[int, int]:
 BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS = 180
 
 
+_SECTION_HEADING_RE = re.compile(r'^\s*##\s*(\S.*?)\s*$')
+
+# R4-a：大/超级总结必须具备的五个二级标题（与 prompts/memory/*.md 一致）
+BIG_SUPER_REQUIRED_SECTIONS = ('剧情', '人物档案', '未解线索', '设定', '秘密与知情')
+
+
+def _missing_summary_sections(content: str) -> list[str]:
+    """返回 content 中缺失的二级标题名称，顺序同 BIG_SUPER_REQUIRED_SECTIONS。
+
+    只认行首的二级标题（^##<空白><名称><空白>$），三级标题与句中出现都不算。
+    """
+    present = set()
+    for line in str(content or '').splitlines():
+        m = _SECTION_HEADING_RE.match(line)
+        if m:
+            present.add(m.group(1))
+    return [name for name in BIG_SUPER_REQUIRED_SECTIONS if name not in present]
+
+
 def _safe_int(value) -> int:
     """把 usage 里的数值安全转成 int，异常或缺失一律按 0。"""
     try:
