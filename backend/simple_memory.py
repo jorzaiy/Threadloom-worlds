@@ -1173,7 +1173,7 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
         interval_turn_summaries=interval_turn_summaries,
         current_state=json.dumps(state, ensure_ascii=False, indent=2),
     )
-    system_prompt = "你是长期记忆整合助手。必须严格按照'## 剧情'、'## 人物档案'、'## 未解线索'、'## 设定'四个二级标题组织 Markdown 输出。"
+    system_prompt = "你是长期记忆整合助手。必须严格按照'## 剧情'、'## 人物档案'、'## 未解线索'、'## 设定'、'## 秘密与知情'五个二级标题组织 Markdown 输出。"
 
     model_cfg = resolve_provider_model('summarizer')
     model_cfg['max_output_tokens'] = 8000
@@ -1266,7 +1266,7 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
         previous_super_summary=prev_super_content,
         interval_big_summaries=bigs_text,
     )
-    system_prompt = "你是超级记忆提炼专家。必须严格按照'## 剧情'、'## 人物档案'、'## 未解线索'、'## 设定'四个二级标题组织 Markdown 输出。"
+    system_prompt = "你是超级记忆提炼专家。必须严格按照'## 剧情'、'## 人物档案'、'## 未解线索'、'## 设定'、'## 秘密与知情'五个二级标题组织 Markdown 输出。"
 
     model_cfg = resolve_provider_model('summarizer')
     model_cfg['max_output_tokens'] = 8000
