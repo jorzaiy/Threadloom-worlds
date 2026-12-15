@@ -963,6 +963,16 @@ def _missing_summary_sections(content: str) -> list[str]:
     return [name for name in BIG_SUPER_REQUIRED_SECTIONS if name not in present]
 
 
+class SummaryIncompleteError(Exception):
+    """R4-b：大/超级总结缺少必备二级标题。record 为已生成好的完整记录。"""
+
+    def __init__(self, label: str, missing: list[str], record: dict):
+        self.label = label
+        self.missing = list(missing)
+        self.record = record
+        super().__init__(f'{label} incomplete: missing_sections={self.missing}')
+
+
 def _safe_int(value) -> int:
     """把 usage 里的数值安全转成 int，异常或缺失一律按 0。"""
     try:
@@ -1095,7 +1105,7 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
                 pass
             content, restored_stars = verify_and_restore_stars(content, prev_big_content)
 
-    return {
+    record = {
         'index': index,
         'turn_start': turn_start,
         'turn_end': turn_end,
@@ -1108,6 +1118,17 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
         'model': model_cfg.get('model', ''),
         'updated_at': int(time.time() * 1000),
     }
+    # R4-b：records 开启时校验必备二级标题，缺段判失败交给调度层重试
+    if is_records_enabled():
+        missing_sections = _missing_summary_sections(content)
+        if missing_sections:
+            label = f'Big summary B{index}'
+            record['status'] = 'incomplete'
+            record['missing_sections'] = missing_sections
+            logger.warning('%s incomplete: missing_sections=%s output_chars=%d',
+                           label, missing_sections, len(content))
+            raise SummaryIncompleteError(label, missing_sections, record)
+    return record
 
 
 def generate_super_summary(session_id: str, index: int, *, big_every: int | None = None, super_every: int | None = None) -> dict:
@@ -1173,7 +1194,7 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
                 pass
             content, restored_stars = verify_and_restore_stars(content, reference_for_stars)
 
-    return {
+    record = {
         'index': index,
         'turn_start': turn_start,
         'turn_end': turn_end,
@@ -1187,6 +1208,17 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
         'model': model_cfg.get('model', ''),
         'updated_at': int(time.time() * 1000),
     }
+    # R4-b：records 开启时校验必备二级标题，缺段判失败交给调度层重试
+    if is_records_enabled():
+        missing_sections = _missing_summary_sections(content)
+        if missing_sections:
+            label = f'Super summary S{index}'
+            record['status'] = 'incomplete'
+            record['missing_sections'] = missing_sections
+            logger.warning('%s incomplete: missing_sections=%s output_chars=%d',
+                           label, missing_sections, len(content))
+            raise SummaryIncompleteError(label, missing_sections, record)
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -1196,6 +1228,24 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix='simple_memory_worker')
 _SESSION_FUTURES: dict[str, concurrent.futures.Future] = {}
 _FUTURES_LOCK = threading.Lock()
+
+# R4-b：大/超级总结缺段重试计数（进程内），键为 (session_id, 'big'|'super', index)
+_INCOMPLETE_ATTEMPTS: dict[tuple[str, str, int], int] = {}
+INCOMPLETE_MAX_ATTEMPTS = 3
+
+
+def _note_incomplete_attempt(session_id: str, kind: str, index: int) -> int:
+    """记一次缺段失败，返回累计次数（满 INCOMPLETE_MAX_ATTEMPTS 由调用方接受残缺产物）。"""
+    key = (session_id, kind, index)
+    with _FUTURES_LOCK:
+        attempts = _INCOMPLETE_ATTEMPTS.get(key, 0) + 1
+        _INCOMPLETE_ATTEMPTS[key] = attempts
+    return attempts
+
+
+def _clear_incomplete_attempts(session_id: str, kind: str, index: int) -> None:
+    with _FUTURES_LOCK:
+        _INCOMPLETE_ATTEMPTS.pop((session_id, kind, index), None)
 
 
 # 同一会话在任务运行期间又收到 enqueue 时，记一个"需要再跑一轮"的标记，
@@ -1357,6 +1407,31 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
             upsert_turn_summary(session_id, failed)
 
 
+def _append_big_summary_result(session_id: str, next_big_index: int, big_res: dict,
+                               task_start_time: int, big_start: int, big_end: int) -> None:
+    """按原有追加逻辑写入一份大总结（含 len 检查与 stale 判定）。"""
+    with session_lock(session_id):
+        cur_bigs = load_big_summaries(session_id)
+        if len(cur_bigs) + 1 == next_big_index:
+            interval_now = [
+                t for t in load_turn_summaries(session_id)
+                if big_start <= int(t.get('turn', 0) or 0) <= big_end
+            ]
+            if any(int(t.get('updated_at', 0) or 0) > task_start_time for t in interval_now):
+                big_res['stale'] = True
+            cur_bigs.append(big_res)
+            save_big_summaries(session_id, cur_bigs)
+
+
+def _append_super_summary_result(session_id: str, next_super_index: int, super_res: dict) -> None:
+    """按原有追加逻辑写入一份超级总结（含 len 检查）。"""
+    with session_lock(session_id):
+        cur_supers = load_super_summaries(session_id)
+        if len(cur_supers) + 1 == next_super_index:
+            cur_supers.append(super_res)
+            save_super_summaries(session_id, cur_supers)
+
+
 def _run_session_memory_job(session_id: str, user_id: str, character_id: str) -> None:
     """后台任务执行体：补齐小结 -> 按轮次触发大总结 -> 按份数触发超级总结。"""
     with active_user_context(user_id):
@@ -1396,17 +1471,21 @@ def _run_session_memory_job(session_id: str, user_id: str, character_id: str) ->
                     task_start_time = int(time.time() * 1000)
                     try:
                         big_res = generate_big_summary(session_id, next_big_index, big_every=big_every)
-                        with session_lock(session_id):
-                            cur_bigs = load_big_summaries(session_id)
-                            if len(cur_bigs) + 1 == next_big_index:
-                                interval_now = [
-                                    t for t in load_turn_summaries(session_id)
-                                    if big_start <= int(t.get('turn', 0) or 0) <= big_end
-                                ]
-                                if any(int(t.get('updated_at', 0) or 0) > task_start_time for t in interval_now):
-                                    big_res['stale'] = True
-                                cur_bigs.append(big_res)
-                                save_big_summaries(session_id, cur_bigs)
+                        _clear_incomplete_attempts(session_id, 'big', next_big_index)
+                        _append_big_summary_result(
+                            session_id, next_big_index, big_res, task_start_time, big_start, big_end,
+                        )
+                    except SummaryIncompleteError as err:
+                        attempts = _note_incomplete_attempt(session_id, 'big', next_big_index)
+                        if attempts >= INCOMPLETE_MAX_ATTEMPTS:
+                            logger.warning(
+                                '%s accepted after %d incomplete attempts: missing_sections=%s',
+                                err.label, attempts, err.missing,
+                            )
+                            _append_big_summary_result(
+                                session_id, next_big_index, err.record, task_start_time, big_start, big_end,
+                            )
+                            _clear_incomplete_attempts(session_id, 'big', next_big_index)
                     except Exception:
                         logger.exception("Failed to generate big summary %d", next_big_index)
 
@@ -1419,11 +1498,17 @@ def _run_session_memory_job(session_id: str, user_id: str, character_id: str) ->
                     super_res = generate_super_summary(
                         session_id, next_super_index, big_every=big_every, super_every=super_every,
                     )
-                    with session_lock(session_id):
-                        cur_supers = load_super_summaries(session_id)
-                        if len(cur_supers) + 1 == next_super_index:
-                            cur_supers.append(super_res)
-                            save_super_summaries(session_id, cur_supers)
+                    _clear_incomplete_attempts(session_id, 'super', next_super_index)
+                    _append_super_summary_result(session_id, next_super_index, super_res)
+                except SummaryIncompleteError as err:
+                    attempts = _note_incomplete_attempt(session_id, 'super', next_super_index)
+                    if attempts >= INCOMPLETE_MAX_ATTEMPTS:
+                        logger.warning(
+                            '%s accepted after %d incomplete attempts: missing_sections=%s',
+                            err.label, attempts, err.missing,
+                        )
+                        _append_super_summary_result(session_id, next_super_index, err.record)
+                        _clear_incomplete_attempts(session_id, 'super', next_super_index)
                 except Exception:
                     logger.exception("Failed to generate super summary %d", next_super_index)
             # 4. 执行由 regenerate 接口投递的主动重生成任务

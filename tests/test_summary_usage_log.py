@@ -14,8 +14,8 @@ sys.path.insert(0, str(ROOT / 'backend'))
 
 import simple_memory as sm
 
-MARKDOWN = '## 剧情\n甲。\n\n## 人物档案\n★ 陆小环：主角。\n\n## 未解线索\n无\n\n## 设定\n无'
-RETRY_MARKDOWN = '## 剧情\n新。\n\n## 人物档案\n★ 陆小环：主角。\n\n## 未解线索\n无\n\n## 设定\n无'
+MARKDOWN = '## 剧情\n甲。\n\n## 人物档案\n★ 陆小环：主角。\n\n## 未解线索\n无\n\n## 设定\n无\n\n## 秘密与知情\n无'
+RETRY_MARKDOWN = '## 剧情\n新。\n\n## 人物档案\n★ 陆小环：主角。\n\n## 未解线索\n无\n\n## 设定\n无\n\n## 秘密与知情\n无'
 FULL_USAGE = {'finish_reason': 'length', 'input_tokens': 100, 'output_tokens': 8000,
               'reasoning_tokens': 6500, 'reasoning_chars': 12000}
 
