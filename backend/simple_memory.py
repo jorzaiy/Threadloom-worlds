@@ -617,6 +617,13 @@ def verify_and_restore_stars(new_content: str, prev_content: str) -> tuple[str, 
     return ''.join(final_sections), restored_names
 
 
+def _extract_model_name(model_obj: Any) -> str:
+    """从模型配置中提取干净的模型名称字符串（port from prod 537c8f7）。"""
+    if isinstance(model_obj, dict):
+        return str(model_obj.get('id') or model_obj.get('name') or model_obj.get('model') or '')
+    return str(model_obj or '')
+
+
 # ---------------------------------------------------------------------------
 # 同步生成函数 (Generation Functions)
 # ---------------------------------------------------------------------------
@@ -1115,7 +1122,7 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
         'stale': False,
         'restored_stars': restored_stars,
         'error': '',
-        'model': model_cfg.get('model', ''),
+        'model': _extract_model_name(model_cfg.get('model', '')),
         'updated_at': int(time.time() * 1000),
     }
     # R4-b：records 开启时校验必备二级标题，缺段判失败交给调度层重试
@@ -1205,7 +1212,7 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
         'stale': False,
         'restored_stars': restored_stars,
         'error': '',
-        'model': model_cfg.get('model', ''),
+        'model': _extract_model_name(model_cfg.get('model', '')),
         'updated_at': int(time.time() * 1000),
     }
     # R4-b：records 开启时校验必备二级标题，缺段判失败交给调度层重试
