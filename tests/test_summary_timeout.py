@@ -172,7 +172,7 @@ def test_r2_star_retry_shares_timeout(tmp_path, monkeypatch, target):
 
 
 # ---------------------------------------------------------------------------
-# R2-8：逐轮小结的 cfg 未被写入本项 timeout_seconds
+# R2-8：R2 不改逐轮小结的超时语义（P-6 移植后逐轮小结写的是 120 秒下限）
 # ---------------------------------------------------------------------------
 def test_r2_turn_summary_cfg_untouched(tmp_path, monkeypatch):
     _patch_session(monkeypatch, tmp_path, 'r2_turn')
@@ -199,7 +199,8 @@ def test_r2_turn_summary_cfg_untouched(tmp_path, monkeypatch):
     sm.generate_turn_summary('r2_turn', 1)
 
     assert len(sink) == 1
-    assert 'timeout_seconds' not in sink[0], '逐轮小结不应被写入 timeout_seconds'
+    # P-6 起逐轮小结写入 120 秒下限（与 R2 的 180 秒大/超级总结下限无关）
+    assert sink[0]['timeout_seconds'] == sm.TURN_SUMMARY_MIN_TIMEOUT_SECONDS == 120
     assert sink[0]['response_format'] == {'type': 'json_object'}
     # 与 resolve_provider_model 原样一致
     assert sink[0]['max_output_tokens'] == role['max_output_tokens']

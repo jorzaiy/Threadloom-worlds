@@ -885,6 +885,11 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     model_cfg['max_output_tokens'] = max(int(model_cfg.get('max_output_tokens', 4000) or 4000), 4000)
     model_cfg['stream'] = False
     model_cfg['response_format'] = {'type': 'json_object'}
+    # P-6：读超时只抬不降（角色已配更大值则保持原值）
+    model_cfg['timeout_seconds'] = max(
+        _request_timeout(model_cfg.get('timeout_seconds')),
+        TURN_SUMMARY_MIN_TIMEOUT_SECONDS,
+    )
 
     reply, usage = call_model(model_cfg, system_prompt, user_prompt)
     records_dropped = False
@@ -1042,6 +1047,9 @@ def _memory_thresholds() -> tuple[int, int]:
 
 # R2：大/超级总结一次性长文本整合，读超时不能沿用逐轮小结的 45 秒默认值。
 BIG_SUPER_SUMMARY_MIN_TIMEOUT_SECONDS = 180
+
+# P-6（port from prod 537c8f7）：逐轮小结长 JSON 输出，读超时同样只抬不降。
+TURN_SUMMARY_MIN_TIMEOUT_SECONDS = 120
 
 
 _SECTION_HEADING_RE = re.compile(r'^\s*##\s*(\S.*?)\s*$')
