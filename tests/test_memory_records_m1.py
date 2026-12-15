@@ -91,7 +91,7 @@ def test_turn_summary_user_prompt_byte_identical_when_disabled(tmp_path, monkeyp
 
     expected = sm.fill_prompt_template(
         sm._load_prompt_template('turn-summary.md'),
-        character_core_brief='请维持主角身份与世界观设定一致',
+        character_core_brief=sm._build_character_core_brief(sid),
         recent_turn_summaries='暂无前序小结',
         big_summary_profiles='暂无大总结档案',
         previous_state=json.dumps(sm.load_simple_state(sid), ensure_ascii=False, indent=2),
@@ -115,7 +115,7 @@ def test_turn_summary_truncated_in_told_recovers_base_and_logs_warning(tmp_path,
     from runtime_store import save_history
     save_history(sid, [
         {'role': 'user', 'content': '我推门进屋'},
-        {'role': 'assistant', 'content': '老掌柜低声说铜牌的事不能外传。', 'completion_status': 'complete'},
+        {'role': 'assistant', 'content': '老掌柜低声说玄鸟铜牌由陆小环保管，此事不能外传。', 'completion_status': 'complete'},
     ])
     monkeypatch.setattr('simple_memory.resolve_provider_model', lambda role: {'model': 'mock-model'})
 
@@ -145,7 +145,7 @@ def test_turn_summary_truncated_in_told_recovers_base_and_logs_warning(tmp_path,
     # 开关开启时：抢救 summary 与 state/secrets，丢弃 records 并打 WARNING
     monkeypatch.setattr('memory_records.load_runtime_config', lambda: {'memory': {'records_enabled': True}})
     import hashlib
-    reply_hash = hashlib.sha1('老掌柜低声说铜牌的事不能外传。'.encode('utf-8')).hexdigest()
+    reply_hash = hashlib.sha1('老掌柜低声说玄鸟铜牌由陆小环保管，此事不能外传。'.encode('utf-8')).hexdigest()
     t_rec = {'turn': 1, 'turn_id': 'turn-0001', 'reply_hash': reply_hash, 'status': 'pending'}
     sm.upsert_turn_summary(sid, t_rec)
     caplog.clear()

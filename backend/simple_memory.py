@@ -617,6 +617,45 @@ def verify_and_restore_stars(new_content: str, prev_content: str) -> tuple[str, 
     return ''.join(final_sections), restored_names
 
 
+def _build_character_core_brief(session_id: str) -> str:
+    """生成包含角色设定、玩家档案与防脑补规则的概要提示。（port from prod 537c8f7）"""
+    try:
+        try:
+            from player_profile import load_effective_player_profile
+            from paths import resolve_layered_source, read_json_file
+        except ImportError:
+            from .player_profile import load_effective_player_profile
+            from .paths import resolve_layered_source, read_json_file
+        p = load_effective_player_profile()
+        p_name = p.get('name') or '主角'
+        p_gender = p.get('gender') or ''
+        p_status = p.get('status') or ''
+        p_origin = p.get('origin') or ''
+
+        c_path = resolve_layered_source('character/character-data.json')
+        c = read_json_file(c_path)
+        c_name = c.get('name') or ''
+        core_desc = c.get('coreDescription') or c.get('description') or ''
+        if isinstance(core_desc, dict):
+            c_desc = str(core_desc.get('summary') or core_desc.get('title') or '')
+        else:
+            c_desc = str(core_desc or '')
+        c_desc = c_desc.strip().replace('\r', ' ')[:140]
+
+        lines = []
+        if c_name:
+            lines.append(f"- 设定世界：{c_name}" + (f"（{c_desc}）" if c_desc else ""))
+        p_str = f"姓名【{p_name}】"
+        if p_gender: p_str += f"，性别【{p_gender}】"
+        if p_status: p_str += f"，身份【{p_status}】"
+        if p_origin: p_str += f"，出身【{p_origin}】"
+        lines.append(f"- 主角基准档案：{p_str}。")
+        lines.append("- 【极其重要】严禁脱离原文凭空捏造未在原文或主角档案中出现的新组织、新阵营或虚假杀手/刺客身份！")
+        return '\n'.join(lines)
+    except Exception as err:
+        return f"请维持主角身份与世界观设定一致（{err}）"
+
+
 def _verify_evidence_in_text(evidence: str, user_text: str, reply_text: str) -> bool:
     """校验 evidence 是否真实出自本轮用户输入或叙述正文。（port from prod 537c8f7）"""
     if not evidence or not isinstance(evidence, str):
@@ -821,7 +860,7 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
 
     template = _load_prompt_template('turn-summary.md')
     user_prompt = fill_prompt_template(template, 
-        character_core_brief="请维持主角身份与世界观设定一致",
+        character_core_brief=_build_character_core_brief(session_id),
         recent_turn_summaries=recent_turn_summaries,
         big_summary_profiles=big_summary_profiles,
         previous_state=json.dumps(prev_state, ensure_ascii=False, indent=2),
