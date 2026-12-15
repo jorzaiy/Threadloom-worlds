@@ -126,13 +126,15 @@ def test_p25_secret_limit_8_and_overflow_to_knowledge_line(tmp_path, monkeypatch
         'turn_index': 5,
         'turn_id': 'turn-0005',
         'user': {'role': 'user', 'content': '打探消息'},
-        'assistant': {'role': 'assistant', 'content': '打探到了诸多消息。'},
+        # P-4（port from prod 537c8f7）：新秘密必须有原文依据，原文需包含各秘密内容
+        'assistant': {'role': 'assistant', 'content': '打探到了诸多消息：' + '，'.join(f'秘密第{i}号' for i in range(1, 13)) + '。'},
     }
     monkeypatch.setattr('simple_memory.load_history_turn_pair', lambda _sid, _t: mock_history)
 
     twelve_secrets = [
         {
             'content': f'秘密第{i}号',
+            'evidence': f'秘密第{i}号',
             'owner': f'人物{i}',
             'knowers': [f'人物{i}'],
             'misbelief': {},

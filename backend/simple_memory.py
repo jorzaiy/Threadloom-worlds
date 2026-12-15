@@ -617,6 +617,18 @@ def verify_and_restore_stars(new_content: str, prev_content: str) -> tuple[str, 
     return ''.join(final_sections), restored_names
 
 
+def _verify_evidence_in_text(evidence: str, user_text: str, reply_text: str) -> bool:
+    """校验 evidence 是否真实出自本轮用户输入或叙述正文。（port from prod 537c8f7）"""
+    if not evidence or not isinstance(evidence, str):
+        return False
+    clean_ev = re.sub(r'[\s，。！？、“”"\':：；;—\-·\(\)（）]+', '', evidence.strip())
+    if len(clean_ev) < 2:
+        return False
+    combined = (user_text or '') + '\n' + (reply_text or '')
+    clean_combined = re.sub(r'[\s，。！？、“”"\':：；;—\-·\(\)（）]+', '', combined)
+    return clean_ev in clean_combined
+
+
 def strip_unauthorized_stars(new_content: str, prev_content: str) -> str:
     """若上一版总结中本来没有某人物的 ★，但在新总结中出现了，剥离未授权的 ★。
 
@@ -861,10 +873,29 @@ def generate_turn_summary(session_id: str, turn: int, *, arbiter_result: Optiona
     if secrets_in is None:
         secrets_in = prev_state.get('secrets', [])
     valid_secrets = []
+    # P-4（port from prod 537c8f7）：新产生的秘密必须有原文依据，否则丢弃
+    prev_secret_contents = [str(ps.get('content', '') or '').strip() for ps in (prev_state.get('secrets') or []) if isinstance(ps, dict)]
     for s in (secrets_in or []):
         if isinstance(s, dict) and s.get('content'):
+            content_str = str(s.get('content', '') or '').strip()
+            if content_str not in prev_secret_contents:
+                ev = str(s.get('evidence', '') or '').strip()
+                has_grounding = False
+                if ev and _verify_evidence_in_text(ev, user_input, narrator_reply):
+                    has_grounding = True
+                elif not ev:
+                    # 容错：未提供 evidence 字段时，用 4 字连续片段做宽松接地校验
+                    clean_content = re.sub(r'[\s，。！？、“”"\':：；;—\-·\(\)（）]+', '', content_str)
+                    clean_combined = re.sub(r'[\s，。！？、“”"\':：；;—\-·\(\)（）]+', '', (user_input or '') + '\n' + (narrator_reply or ''))
+                    if len(clean_content) >= 4:
+                        has_grounding = any(clean_content[i:i + 4] in clean_combined for i in range(len(clean_content) - 3))
+                    elif clean_content:
+                        has_grounding = clean_content in clean_combined
+                if not has_grounding:
+                    logger.warning("Discarded ungrounded secret '%s' (evidence: %r)", content_str, ev)
+                    continue
             valid_secrets.append({
-                'content': str(s.get('content', '') or '').strip(),
+                'content': content_str,
                 'owner': str(s.get('owner', '') or '').strip(),
                 'knowers': list(s.get('knowers', []) or []),
                 'misbelief': dict(s.get('misbelief', {}) or {}) if isinstance(s.get('misbelief'), dict) else {},
