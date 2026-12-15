@@ -617,6 +617,29 @@ def verify_and_restore_stars(new_content: str, prev_content: str) -> tuple[str, 
     return ''.join(final_sections), restored_names
 
 
+def strip_unauthorized_stars(new_content: str, prev_content: str) -> str:
+    """若上一版总结中本来没有某人物的 ★，但在新总结中出现了，剥离未授权的 ★。
+
+    方案定案规则：★ 仅由用户在面板手动添加，模型不得擅自给新人物打 ★。
+    （port from prod 537c8f7）
+    """
+    authorized_stars = set()
+    if prev_content and prev_content != "暂无上一份大总结" and prev_content != "暂无上一份超级总结":
+        authorized_stars = set(extract_starred_names(prev_content))
+
+    new_lines = []
+    for line in new_content.splitlines():
+        m = re.search(r'^(\s*[-*]?\s*)★\s*([^\s：:（(]+)(.*)$', line)
+        if m:
+            prefix, name, suffix = m.group(1), m.group(2).strip(), m.group(3)
+            if name not in authorized_stars:
+                # 剥离未授权的 ★
+                new_lines.append(f"{prefix}{name}{suffix}")
+                continue
+        new_lines.append(line)
+    return '\n'.join(new_lines)
+
+
 def _extract_model_name(model_obj: Any) -> str:
     """从模型配置中提取干净的模型名称字符串（port from prod 537c8f7）。"""
     if isinstance(model_obj, dict):
@@ -1094,6 +1117,9 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
     _log_summary_usage(f'Big summary B{index} call', model_cfg, usage, reply)
     content = reply.strip()
 
+    # P-3（port from prod 537c8f7）：剥离模型擅自添加的未授权 ★
+    content = strip_unauthorized_stars(content, prev_big_content)
+
     # ★ 校验与自动重试/补回
     restored_stars = []
     if prev_big_content and prev_big_content != "暂无上一份大总结":
@@ -1105,7 +1131,7 @@ def generate_big_summary(session_id: str, index: int, *, big_every: int | None =
             try:
                 retry_reply, retry_usage = call_model(model_cfg, system_prompt, retry_prompt)
                 _log_summary_usage(f'Big summary B{index} ★ retry call', model_cfg, retry_usage, retry_reply)
-                content = retry_reply.strip()
+                content = strip_unauthorized_stars(retry_reply.strip(), prev_big_content)
             except HTTPError as err:
                 _log_summary_http_error(f'Big summary B{index} ★ retry call', err)
             except Exception:
@@ -1186,6 +1212,8 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
 
     restored_stars = []
     reference_for_stars = prev_super_content if prev_super_content != "暂无上一份超级总结" else bigs_text
+    # P-3（port from prod 537c8f7）：剥离模型擅自添加的未授权 ★（参照同上）
+    content = strip_unauthorized_stars(content, reference_for_stars)
     if reference_for_stars:
         prev_stars = extract_starred_names(reference_for_stars)
         missing_stars = [n for n in prev_stars if f"★{n}" not in content and f"★ {n}" not in content]
@@ -1194,7 +1222,7 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
             try:
                 retry_reply, retry_usage = call_model(model_cfg, system_prompt, retry_prompt)
                 _log_summary_usage(f'Super summary S{index} ★ retry call', model_cfg, retry_usage, retry_reply)
-                content = retry_reply.strip()
+                content = strip_unauthorized_stars(retry_reply.strip(), reference_for_stars)
             except HTTPError as err:
                 _log_summary_http_error(f'Super summary S{index} ★ retry call', err)
             except Exception:
