@@ -1828,6 +1828,7 @@ def ingest_turn_extraction(
     parsed: dict,
     reply_hash: str,
     baseline_facts: list[dict] | None = None,
+    narrator_reply: str = '',
 ) -> dict:
     """将 generate_turn_summary 解析出的 facts / told / corrections 经代码校验后落盘。
 
@@ -1863,6 +1864,7 @@ def ingest_turn_extraction(
         'retracted_items': [],
         'actor_name_fuzzy_matched': 0,
         'actor_name_ambiguous': 0,
+        'actor_name_text_matched': 0,
         'records_written': 0,
     }
     # H1：同一轮内同名只解析一次，避免同一名字在 told 预扫描与落地阶段重复计数
@@ -1873,6 +1875,22 @@ def ingest_turn_extraction(
         if key in actor_cache:
             return actor_cache[key]
         result = _resolve_present_actor(key, present_actors, turn=turn, stats=stats, role=role)
+        # T1：轮末 onstage 快照只代表轮末状态；'absent' 时用本轮正文兜底
+        if result[1] == 'absent':
+            name = _strip_actor_decor(raw)
+            cn = canonical_owner(name)
+            if (
+                narrator_reply
+                and cn
+                and len(name) >= 2
+                and name in narrator_reply
+            ):
+                stats['actor_name_text_matched'] += 1
+                logger.info(
+                    'Actor resolved by narrator text turn=%d role=%s raw=%s',
+                    turn, role, name,
+                )
+                result = (cn, 'text')
         actor_cache[key] = result
         return result
 

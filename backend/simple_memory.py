@@ -1500,6 +1500,16 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                         reply_hash=result.get('reply_hash', ''),
                     )
                     extract_stats = None
+                    narrator_reply = ''
+                    try:
+                        pair = load_history_turn_pair(session_id, t_num)
+                        narrator_reply = ((pair or {}).get('assistant') or {}).get('content', '') or ''
+                    except Exception:
+                        logger.warning(
+                            "Failed to load narrator reply for turn %d; told/said_by text fallback disabled",
+                            t_num,
+                        )
+                        narrator_reply = ''
                     if isinstance(records_extraction, dict):
                         extract_stats = ingest_turn_extraction(
                             session_id,
@@ -1507,6 +1517,7 @@ def _process_turn_summary(session_id: str, t_rec: dict, arbiter_for_turn: Option
                             state=result.get('state_after', {}),
                             parsed=records_extraction,
                             reply_hash=result.get('reply_hash', ''),
+                            narrator_reply=narrator_reply,
                         )
                     _record_memory_extraction_trace(session_id, t_num, summary_diag, extract_stats)
                 except Exception:
