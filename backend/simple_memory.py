@@ -421,11 +421,18 @@ def build_memory_context(session_id: str, *, max_memory_chars: int = 40000, curr
     # 1. 超级总结
     super_texts = []
     last_super_turn_end = 0
-    for s in supers:
+    super_summary_items = []
+    for s in sorted(supers, key=lambda x: int(x.get('index', 0) or 0)):
         content = s.get('content', '').strip()
         if content:
             super_texts.append(content)
             last_super_turn_end = max(last_super_turn_end, int(s.get('turn_end', 0) or 0))
+            super_summary_items.append({
+                'index': s.get('index', len(super_summary_items) + 1),
+                'turn_start': s.get('turn_start', 1),
+                'turn_end': s.get('turn_end', 0),
+                'text': content,
+            })
     super_block = '\n\n---\n\n'.join(super_texts)
 
     # 2. 大总结：最后一份超级总结之后的 big_summaries
@@ -498,9 +505,23 @@ def build_memory_context(session_id: str, *, max_memory_chars: int = 40000, curr
             earliest_big['content'] = new_content
             big_block = _format_big_block(active_big_items)
 
+    # 裁剪之后生成：保证与返回的 big_summary_block 内容一致
+    super_summary_items_sorted = sorted(super_summary_items, key=lambda x: int(x['index'] or 0))
+    big_summary_items_sorted = [
+        {
+            'index': it['index'],
+            'turn_start': it['turn_start'],
+            'turn_end': it['turn_end'],
+            'text': f"{it['header']}\n{it['content']}",
+        }
+        for it in sorted(active_big_items, key=lambda x: int(x['index'] or 0))
+    ]
+
     return {
         'super_summary_block': super_block,
         'big_summary_block': big_block,
+        'super_summary_items': super_summary_items_sorted,
+        'big_summary_items': big_summary_items_sorted,
         'turn_summary_block': turns_block,
         'state_block': state_block,
         'state_json': state,

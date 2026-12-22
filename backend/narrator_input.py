@@ -6,6 +6,11 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+# T2：阶段记忆预算拆分（超级总结 / 大总结各自独立上限）
+STAGE_SUPER_BUDGET = 9000
+STAGE_BIG_BUDGET = 7500
+STAGE_ITEM_SEP = '\n\n---\n\n'
+
 try:
     from .name_sanitizer import looks_like_transient_posture
 except ImportError:
@@ -24,6 +29,47 @@ def prompt_block_stats(system_prompt: str) -> list[dict]:
                 'chars': len(body),
             })
     return stats
+
+
+def _pick_stage_items(
+    items: list[dict],
+    budget: int,
+    label: str,
+    fallback_block: str,
+) -> tuple[str, list, list]:
+    """T2：整份取舍阶段记忆。
+
+    从最新一份往前取，累计长度（含分隔符）≤ budget 就保留，超了就停并丢掉更早的整份。
+    若最新一份单独就超过 budget，仍整份保留，并打 WARNING。
+    返回 (拼接后的 block, kept 的 index 列表, dropped 的 index 列表)。
+    """
+    ordered = sorted(items, key=lambda x: int(x.get('index', 0) or 0))
+    kept: list[dict] = []
+    used = 0
+    for it in reversed(ordered):
+        text = str(it.get('text', '') or '').strip()
+        if not text:
+            continue
+        add = len(text) + (len(STAGE_ITEM_SEP) if kept else 0)
+        if not kept and add > budget:
+            kept.append(it)
+            used += len(text)
+            logger.warning(
+                'Stage budget: newest %s summary alone exceeds budget (%d > %d); keeping it whole',
+                label, add, budget,
+            )
+            continue
+        if used + add > budget:
+            break
+        kept.append(it)
+        used += add
+    kept.reverse()
+    kept_idx = [it.get('index') for it in kept]
+    dropped_idx = [it.get('index') for it in ordered if it not in kept]
+    block = STAGE_ITEM_SEP.join(str(it.get('text', '') or '').strip() for it in kept)
+    if not block:
+        block = fallback_block
+    return block, kept_idx, dropped_idx
 
 
 def extract_recall_block(system_prompt: str) -> str:
@@ -840,9 +886,22 @@ def build_narrator_input(context: dict, user_text: str, arbiter_result: Optional
     state_block = mem_ctx.get('state_block', '').strip()
 
     if total_budget is not None:
-        # M3 分块上限：阶段记忆（超级+大总结）6000、近期小结 3000；召回上限由 recall_max_chars 控制，不在此硬截断
+        # M3 分块上限：超级总结 9000 / 大总结 7500（T2 拆分预算），旧调用合计 6000；近期小结 3000；召回上限由 recall_max_chars 控制，不在此硬截断
         stage_budget = 6000
-        if len(super_block) + len(big_block) > stage_budget:
+        super_items = mem_ctx.get('super_summary_items')
+        big_items = mem_ctx.get('big_summary_items')
+        use_items = isinstance(super_items, list) and isinstance(big_items, list)
+        if use_items:
+            super_block, super_kept, super_dropped = _pick_stage_items(
+                super_items, STAGE_SUPER_BUDGET, 'super', super_block)
+            big_block, big_kept, big_dropped = _pick_stage_items(
+                big_items, STAGE_BIG_BUDGET, 'big', big_block)
+            logger.info(
+                'Stage budget: super kept=%s dropped=%s chars=%d; big kept=%s dropped=%s chars=%d',
+                super_kept, super_dropped, len(super_block),
+                big_kept, big_dropped, len(big_block),
+            )
+        elif len(super_block) + len(big_block) > stage_budget:
             avail_big = max(0, stage_budget - len(super_block))
             if len(big_block) > avail_big:
                 big_lines = big_block.splitlines()
