@@ -437,6 +437,11 @@ def build_memory_context(session_id: str, *, max_memory_chars: int = 40000, curr
 
     # 2. 大总结：最后一份超级总结之后的 big_summaries
     active_bigs = [b for b in bigs if int(b.get('turn_start', 0) or 0) > last_super_turn_end] if last_super_turn_end > 0 else bigs
+    if last_super_turn_end > 0 and not active_bigs:
+        # 超级总结交界：补进被最新超级总结覆盖的最后一份大总结，避免交界处阶段记忆断层
+        covered_bigs = [b for b in bigs if int(b.get('turn_end', 0) or 0) == last_super_turn_end]
+        if covered_bigs:
+            active_bigs = [max(covered_bigs, key=lambda b: int(b.get('index', 0) or 0))]
     active_big_items = []
     last_big_turn_end = 0
     for b in active_bigs:
@@ -1276,7 +1281,10 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
 
     bigs = load_big_summaries(session_id)
     interval_bigs = [b for b in bigs if big_start_idx <= int(b.get('index', 0) or 0) <= big_end_idx and b.get('content')]
-    bigs_text = '\n\n---\n\n'.join(f"### 大总结 B{b.get('index')}\n{b.get('content')}" for b in interval_bigs)
+    bigs_text = '\n\n---\n\n'.join(
+        f"### 大总结 B{b.get('index')} (第{b.get('turn_start')}-{b.get('turn_end')}轮)\n{b.get('content')}"
+        for b in interval_bigs
+    )
 
     supers = load_super_summaries(session_id)
     prev_super_record = next((s for s in supers if int(s.get('index', 0) or 0) == index - 1), None)
@@ -1352,6 +1360,9 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
             logger.warning('%s incomplete: missing_sections=%s output_chars=%d',
                            label, missing_sections, len(content))
             raise SummaryIncompleteError(label, missing_sections, record)
+    # T3：超过长度上限只记日志，不截断、不重试、不加调用
+    if len(content) > 6500:
+        logger.warning('Super summary S%d over length cap: chars=%d（cap 6500）', index, len(content))
     return record
 
 

@@ -202,8 +202,9 @@ def test_build_memory_context_with_super_summary(tmp_path, monkeypatch):
     mem_ctx = build_memory_context(session_id)
 
     # 超级总结生效：
-    # 1. 覆盖 1-500 轮后，B1-B5 均被过滤，big_summary_block 为空（因为没有 500 轮之后的新大总结）
-    assert mem_ctx['big_summary_block'] == ''
+    # 1. 覆盖 1-500 轮后，B1-B5 均被过滤，交界处补进被覆盖的最后一份 B5（T3）
+    assert mem_ctx['big_summary_block'].startswith('### 大总结 B5 (第401-500轮)')
+    assert '第4份大总结剧情' not in mem_ctx['big_summary_block']
     assert '前500轮超级剧情' in mem_ctx['super_summary_block']
 
     # 2. 小结起始轮次应为 covered_end - 9 = 500 - 9 = 491 轮

@@ -179,10 +179,10 @@ def test_worker_full_flow_small_thresholds(env):
     assert len(supers) == 1 and supers[0]['big_range'] == [1, 2]
     assert (supers[0]['turn_start'], supers[0]['turn_end']) == (1, 4)
 
-    # 上下文按 5.3 切换：超级总结覆盖 1-4，大总结区块为空，小结从 covered_end-9 起
+    # 上下文按 5.3 切换：超级总结覆盖 1-4，大总结区块只补进被覆盖的 B2（T3），小结从 covered_end-9 起
     ctx = sm.build_memory_context(SESSION, current_turn=4)
     assert ctx['super_summary_block']
-    assert ctx['big_summary_block'] == ''
+    assert ctx['big_summary_block'].startswith('### 大总结 B2 (第3-4轮)')
     assert '第1轮：' in ctx['turn_summary_block'] and '第4轮：' in ctx['turn_summary_block']
 
 
