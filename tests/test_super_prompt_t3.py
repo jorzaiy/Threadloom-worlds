@@ -205,3 +205,39 @@ def test_t3_prompts_have_no_legacy_fixed_spans():
         assert '100 轮' not in text, name
         assert '500 轮' not in text, name
         assert '5 份大总结' not in text, name
+
+
+# ---------------------------------------------------------------------------
+# ⑦ index=3, big_every=10：user_prompt 含轮次对照表 B1/B10/B15，不含 B16
+# ---------------------------------------------------------------------------
+def test_t3_super_user_prompt_big_span_table(tmp_path, monkeypatch):
+    sid = 't3_span_table'
+    _patch_session(monkeypatch, tmp_path, sid)
+    _seed_turns(sid)
+    _seed_bigs(sid, n=15)
+    calls = _patch_model(monkeypatch, [(FIVE_SECTIONS, {})])
+
+    sm.generate_super_summary(sid, 3, big_every=10, super_every=5)
+
+    assert len(calls) == 1
+    user_prompt = calls[0]
+    assert 'B1=第1-10轮' in user_prompt
+    assert 'B10=第91-100轮' in user_prompt
+    assert 'B15=第141-150轮' in user_prompt
+    assert 'B16=' not in user_prompt
+
+
+# ---------------------------------------------------------------------------
+# ⑧ 模板里的 {big_span_table} 已被替换，user_prompt 不含字面占位符
+# ---------------------------------------------------------------------------
+def test_t3_super_user_prompt_span_table_placeholder_filled(tmp_path, monkeypatch):
+    sid = 't3_span_placeholder'
+    _patch_session(monkeypatch, tmp_path, sid)
+    _seed_turns(sid)
+    _seed_bigs(sid, n=15)
+    calls = _patch_model(monkeypatch, [(FIVE_SECTIONS, {})])
+
+    sm.generate_super_summary(sid, 3, big_every=10, super_every=5)
+
+    assert len(calls) == 1
+    assert '{big_span_table}' not in calls[0]

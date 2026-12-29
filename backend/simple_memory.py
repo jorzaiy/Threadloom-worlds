@@ -1285,6 +1285,10 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
         f"### 大总结 B{b.get('index')} (第{b.get('turn_start')}-{b.get('turn_end')}轮)\n{b.get('content')}"
         for b in interval_bigs
     )
+    big_span_table = '；'.join(
+        f'B{n}=第{(n - 1) * big_every + 1}-{n * big_every}轮'
+        for n in range(1, big_end_idx + 1)
+    )
 
     supers = load_super_summaries(session_id)
     prev_super_record = next((s for s in supers if int(s.get('index', 0) or 0) == index - 1), None)
@@ -1294,6 +1298,7 @@ def generate_super_summary(session_id: str, index: int, *, big_every: int | None
     user_prompt = fill_prompt_template(template, 
         previous_super_summary=prev_super_content,
         interval_big_summaries=bigs_text,
+        big_span_table=big_span_table,
     )
     system_prompt = "你是超级记忆提炼专家。必须严格按照'## 剧情'、'## 人物档案'、'## 未解线索'、'## 设定'、'## 秘密与知情'五个二级标题组织 Markdown 输出。"
 
